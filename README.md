@@ -1,75 +1,83 @@
-# Post-Disaster Building Damage Assessment from Satellite Images (xBD)
+# Tijarti — لوحة تحكم التجارة الإلكترونية الجزائرية
 
-Pattern Recognition module project, Master 2 I2A, UMBB (Faculty of Sciences, Computer Science Department).
+A profit & analytics dashboard for Algerian e-commerce sellers.
 
-We compare satellite images of the same area taken before and after a disaster and classify each
-building's damage level (no damage, minor, major, destroyed) to help prioritize emergency response.
-Building outlines are taken as given; we classify a crop around each building from the before and after images.
+## Stack
+- **Frontend**: Next.js 14 (App Router) + Tailwind CSS + Chart.js
+- **Backend**: Node.js + Express + TypeScript
+- **Database**: PostgreSQL + Prisma ORM
 
-## Team
+## Quick Start
 
-| Member | Main role |
-|---|---|
-| Mendas Imadeddine | _to assign_ |
-| Dahmani Fares | _to assign_ |
-| Idjeri Lina | _to assign_ |
-| Oulebsir Katia | _to assign_ |
-| Medjber Hadil | _to assign_ |
+### Prerequisites
+- Node.js 18+
+- PostgreSQL 14+
 
-Roles to distribute: data and splits, classical baseline, representations (DINO/ResNet) and linear probing,
-ensembles (RF/OOB, XGBoost, stacking), evaluation and error analysis, retrieval module, demo, report.
-Everyone must understand the whole pipeline.
-
-## Dataset
-
-xBD (Gupta et al., 2019, https://xview2.org/dataset), licence CC BY-NC-SA 4.0. We use the Kaggle copy of the
-challenge subset: 4,665 pre/post pairs, 272,041 labeled buildings, 10 events. The data is **not** stored in this repository.
-
-## Method
-
-1. Classical baseline: colour, LBP and HOG differences between before and after crops, then SVM or Random Forest.
-2. Learned representations: DINO or ResNet embeddings (before, after, difference), linear probing, PCA plots.
-3. Ensembles: Random Forest with OOB error, XGBoost, stacking with out-of-fold predictions grouped by image.
-4. Specialized module: retrieval of similar damage examples (precision@k, mAP).
-
-## Protocols (frozen before any experiment)
-
-- **Preparation:** drop `un-classified` buildings and buildings touching the image border; 128 px window centred on
-  the building, clamped inside the image; flag crops with black no-data areas.
-- **Protocol A:** official train/test/hold split (probably optimistic: events appear in all splits).
-- **Protocol B:** leave-one-event-out among Matthew, Harvey and Michael.
-- **Imbalance:** the training set is rebalanced (equal class sizes, spread over events). Validation and test keep their natural distribution.
-- **Never split by building:** crops of the same image stay on the same side.
-- **Metrics:** macro-F1, per-class F1, confusion matrix, per-event results, 3 seeds, error gallery.
-
-## Repository layout
-
-```
-src/            config, index builder, splits (protocols + balancing), crop extraction
-notebooks/      exploration and experiments (one notebook per topic, name it by owner)
-scripts/        command-line scripts (feature extraction, training)
-tests/          unit tests (pytest)
-docs/           experiments_log.md, decisions
-reports/        figures and the final report
-data/           local only (git-ignored)
-```
-
-## Setup
-
+### 1. Clone & install
 ```bash
-git clone <repo-url> && cd xbd-damage-assessment
-pip install -r requirements.txt
-python -m src.build_index --root /kaggle/input --out data/index.csv   # one row per building
-pytest -q tests
+# Install backend deps
+cd backend && npm install
+
+# Install frontend deps
+cd ../frontend && npm install
 ```
 
-## Team workflow
+### 2. Configure environment
+```bash
+# Backend
+cp backend/.env.example backend/.env
+# Edit DATABASE_URL and JWT_SECRET
 
-- One branch per task (`git checkout -b feature/<topic>`), merge into `main` through a pull request reviewed by one teammate.
-- Commit often with clear messages; every member commits their own work (the history is graded).
-- Record each experiment in `docs/experiments_log.md` (seed, protocol, features, model, scores).
-- Do not commit data, crops, embeddings or model weights; share them as a Kaggle dataset.
+# Frontend
+cp frontend/.env.example frontend/.env.local
+```
 
-## References
+### 3. Setup database
+```bash
+cd backend
+npx prisma migrate dev --name init
+npx prisma db seed
+```
 
-Gupta, R. et al. xBD: A Dataset for Assessing Building Damage from Satellite Imagery. arXiv:1911.09296, 2019.
+### 4. Run development
+```bash
+# Terminal 1 — backend (port 4000)
+cd backend && npm run dev
+
+# Terminal 2 — frontend (port 3000)
+cd frontend && npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000)
+
+## Project Structure
+```
+tijarti/
+├── backend/
+│   ├── src/
+│   │   ├── routes/        # Express routes
+│   │   ├── controllers/   # Business logic
+│   │   ├── middleware/    # Auth, validation
+│   │   ├── models/        # Prisma schema
+│   │   └── config/        # DB, env config
+│   ├── prisma/
+│   │   ├── schema.prisma
+│   │   └── seed.ts
+│   └── package.json
+└── frontend/
+    ├── src/
+    │   ├── app/           # Next.js App Router pages
+    │   ├── components/    # Reusable UI components
+    │   ├── lib/           # API client, utils
+    │   └── types/         # TypeScript types
+    └── package.json
+```
+
+## Features
+- 📦 Order tracking (pending / delivered / returned)
+- 💰 Real profit calculation (price − cost − delivery − return losses)
+- 📍 Wilaya performance analytics
+- 🔁 Return rate tracking by product & region
+- 📈 Daily/weekly/monthly charts
+- 👥 Customer insights (repeat buyers, flagged customers)
+- 🔐 JWT authentication
