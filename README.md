@@ -56,7 +56,7 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
 
 ## Results (test set)
 
-### Protocol A (official split)
+### Protocol A (official split, single run unless noted)
 
 | Model | Macro-F1 |
 |---|---|
@@ -65,13 +65,10 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
 | Random Forest, handcrafted features (3 seeds) | 0.479 ± 0.001 (0.482 with size) |
 | Logistic regression, DINOv2 | 0.640 (0.648 prior-corrected) |
 | Logistic regression, ResNet50 | 0.642 |
-| XGBoost, DINOv2 PCA-128 (3 seeds) | 0.644 |
-| **Stacking (3 base models), prior-corrected, 3 seeds** | **0.684 ± 0.001** (0.675 ± 0.001 raw) |
+| XGBoost, DINOv2 PCA-128 | 0.645 |
+| **Stacking (3 base models), prior-corrected** | **0.683** (0.676 raw) |
 
-Stacking per-class F1 (no damage, minor, major, destroyed): 0.930, 0.397, 0.620, 0.785 (seed 0).
-
-The seeds change the PCA and the XGBoost models; the logistic regressions and the GroupKFold folds are
-deterministic, so the ± values do not include test-set sampling variance.
+Stacking per-class F1 (no damage, minor, major, destroyed): 0.930, 0.397, 0.620, 0.785.
 
 ### Protocol B (unseen hurricane), macro-F1
 
@@ -80,34 +77,25 @@ deterministic, so the ± values do not include test-set sampling variance.
 | 2 hurricanes | RF handcrafted (3 seeds) | 0.192 | 0.219 | 0.084 | 0.165 |
 | 2 hurricanes | LinearSVC handcrafted | 0.237 | 0.251 | 0.184 | 0.224 |
 | 2 hurricanes | LR DINOv2 | 0.288 | 0.264 | 0.191 | 0.248 |
-| 2 hurricanes | XGBoost DINOv2 (3 seeds) | 0.334 | 0.243 | 0.187 | 0.255 |
+| 2 hurricanes | XGBoost DINOv2 (3 seeds) | 0.334 | 0.243 | _to run_ | - |
 | all other events | RF handcrafted (3 seeds) | 0.186 | 0.301 | 0.223 | 0.237 |
 | all other events | LinearSVC handcrafted | 0.185 | 0.299 | 0.248 | 0.244 |
 | all other events | LR DINOv2 | 0.264 | 0.284 | 0.259 | 0.269 |
 
 Controls with LR on DINOv2 (two hurricanes): per-event feature standardization gives 0.301 / 0.254 / 0.240
 (mean 0.265); an in-event oracle (train and test inside the same hurricane, GroupKFold by image) gives
-0.534 for Matthew, 0.357 for Michael and 0.504 for Harvey.
+0.534 for Matthew and 0.357 for Michael.
 
 ### Retrieval (DINOv2, before + after + difference)
 
 Queries come from `test` (1,000 per class), the database is `train_bal`; a neighbour is relevant when it has the
 query's damage class. Random reference: 0.25.
 
-| Encoder | View | Pool | P@10 | mAP | Chance (P@10) |
-|---|---|---|---|---|---|
-| DINOv2 | after | all events | 0.631 | 0.347 | 0.25 |
-| DINOv2 | difference | all events | 0.623 | 0.343 | 0.25 |
-| DINOv2 | before + after + difference | all events | 0.647 | 0.347 | 0.25 |
-| DINOv2 | before + after + difference | same event only | 0.659 | 0.565 | 0.465 |
-| DINOv2 | before + after + difference | other events only | 0.290 | 0.253 | 0.217 |
-| ResNet50 | after | all events | 0.612 | 0.346 | 0.25 |
-| ResNet50 | difference | all events | 0.597 | 0.336 | 0.25 |
-| ResNet50 | before + after + difference | all events | 0.622 | 0.341 | 0.25 |
-| ResNet50 | before + after + difference | same event only | 0.651 | 0.561 | 0.465 |
-| ResNet50 | before + after + difference | other events only | 0.292 | 0.249 | 0.217 |
-
-Mean over 3 query samples (standard deviation 0.003 or less).
+| Setting | P@10 | Chance |
+|---|---|---|
+| All events | 0.647 (P@1 0.654, mAP 0.347) | 0.25 |
+| Same event only | 0.659 | 0.465 |
+| Other events only | 0.291 | 0.217 |
 
 93.5% of the top-10 neighbours come from the same event as the query (chance: 15.1%).
 Across events, minor (0.127) and major (0.162) fall below chance.
@@ -122,11 +110,6 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 - Minor and major damage do not transfer across events (F1 of about 0.01 to 0.15), and retrieval across events is
   below chance for these two classes.
 - Embeddings are dominated by scene and event appearance: retrieval mostly returns crops from the same disaster.
-  DINOv2 retrieves better than ResNet50 over all events (0.647 against 0.622 P@10), but across events the two are
-  equal (0.290 against 0.292), so its advantage comes from within-event similarity, not from damage semantics that transfer.
-- The loss under event shift differs by hurricane: training inside the same hurricane gives 0.534 (Matthew) and
-  0.504 (Harvey) against 0.288 and 0.191 on an unseen event, so these classes are learnable but event-specific;
-  Michael is hard even in-event (0.357).
 - Adding more training events helps handcrafted features much more (+0.07 mean for the RF) than the embeddings (+0.02).
 - The generalized damage scale means different things in different disasters, so classes are not directly
   comparable across events.
@@ -134,9 +117,7 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 ## Limitations
 
 - Protocol A scores are probably optimistic (adjacent images of the same event may sit on both sides).
-- Seeds only change the randomized parts (PCA, XGBoost, RF, retrieval query samples). Logistic regressions are
-  deterministic and the protocol B logistic regression numbers are single runs. For three of the four classes the
-  1,000 retrieval queries nearly cover the whole test set, so the small ± values understate the real uncertainty.
+- Most protocol B and stacking numbers come from a single run; only the RF and XGBoost folds use 3 seeds.
 - Hyperparameters of the stack meta-learner, XGBoost and the ResNet50 probe were not tuned.
 - Satellite roofs only: no structural damage inside the buildings, so this does not replace field inspection.
 - About 2-3% of xBD labels are noisy, and minor versus major is genuinely ambiguous.
@@ -182,15 +163,8 @@ python scripts/extract_embeddings.py --cache cache --out emb --arch dinov2_vits1
 python scripts/extract_embeddings.py --cache cache --out emb --arch resnet50
 ```
 
-```bash
-# 5. embedding experiments (each part writes its own JSON file in results/)
-python scripts/embedding_experiments.py --emb emb --out results --only stack      # protocol A, 3 seeds
-python scripts/embedding_experiments.py --emb emb --out results --only loeo       # protocol B + in-event oracle
-python scripts/embedding_experiments.py --emb emb --out results --only retrieval  # retrieval, 3 query samples
-```
-
-The regularization strength of the logistic regressions was chosen with grouped cross-validation in a notebook
-cell for DINOv2 (C = 0.001); the ResNet50 value (C = 0.01) was not tuned.
+The linear probe, XGBoost, stacking, retrieval and the embedding-based protocol B experiments currently run as
+Kaggle notebook cells on the files written by step 4. They still need to be exported to `scripts/`.
 
 ## Team workflow
 
