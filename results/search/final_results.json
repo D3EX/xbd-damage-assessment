@@ -1,0 +1,97 @@
+{
+  "n_models": 1,
+  "models": [
+    {
+      "fam": "dino_s",
+      "kind": "siam",
+      "arch": "vit_small_patch14_dinov2.lvd142m",
+      "size": 154,
+      "lr_bb": 5e-05,
+      "lam": 1.0,
+      "smoothing": 0.1,
+      "drop": 0.3,
+      "lr_head": 0.001,
+      "wd": 0.05,
+      "cache": "tight"
+    }
+  ],
+  "chosen_on_oof": "mean+tuned",
+  "candidates": {
+    "mean+prior": {
+      "oof_f1": 0.724066958754902,
+      "test_f1": 0.7743711076837975,
+      "offsets": null
+    },
+    "mean+tuned": {
+      "oof_f1": 0.7300205587389488,
+      "test_f1": 0.7855306858456947,
+      "offsets": [
+        0.0,
+        0.7,
+        0.1,
+        -0.2
+      ]
+    },
+    "stack+prior": {
+      "oof_f1": 0.7185391711617506,
+      "test_f1": 0.7655113911884247,
+      "offsets": null
+    },
+    "stack+tuned": {
+      "oof_f1": 0.7266803699133244,
+      "test_f1": 0.7771305205395697,
+      "offsets": [
+        0.0,
+        0.7,
+        0.4,
+        -0.1
+      ]
+    }
+  },
+  "final": {
+    "test_macro_f1": 0.7855306858456947,
+    "per_class_f1": [
+      0.9525,
+      0.5997,
+      0.7437,
+      0.8462
+    ],
+    "confusion": [
+      [
+        10828,
+        500,
+        53,
+        33
+      ],
+      [
+        346,
+        884,
+        79,
+        19
+      ],
+      [
+        80,
+        182,
+        763,
+        45
+      ],
+      [
+        68,
+        54,
+        87,
+        842
+      ]
+    ],
+    "per_event_macro_f1": {
+      "hurricane-florence": 0.517586032388664,
+      "hurricane-harvey": 0.5963959341636168,
+      "hurricane-matthew": 0.6505691971054327,
+      "hurricane-michael": 0.4570562077541878,
+      "mexico-earthquake": 0.33178551686014374,
+      "midwest-flooding": 0.4902587519025875,
+      "palu-tsunami": 0.5587843145500976,
+      "santa-rosa-wildfire": 0.487342025866616,
+      "socal-fire": 0.4599128096144184
+    }
+  }
+}
