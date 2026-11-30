@@ -21,12 +21,13 @@ from src.cache_io import load_meta, iter_shards
 from src.features import local_box, extract_batch
 
 
-def build_features(cache, name, index_csv, with_size, n_jobs):
+def build_features(cache, name, index_csv, with_size, n_jobs, feat_dir):
     set_dir = Path(cache) / name
     if not (set_dir / "meta.csv").exists():
         sys.exit(f"{set_dir}/meta.csv not found. Run: python scripts/cache_crops.py --set {name} --out {cache}")
     meta = load_meta(set_dir, index_csv)
-    out = Path(cache) / f"features_{name}{'_size' if with_size else ''}.npy"
+    Path(feat_dir).mkdir(parents=True, exist_ok=True)
+    out = Path(feat_dir) / f"features_{name}{'_size' if with_size else ''}.npy"
     if out.exists():
         return meta, np.load(out)
     boxes = np.array([local_box(*r) for r in meta[["x0", "y0", "x1", "y1"]].values])
@@ -72,7 +73,8 @@ def save_confusion(conf, path, title):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cache", default="cache")
+    ap.add_argument("--cache", default="cache", help="folder with train_bal/ and test/ (can be read-only)")
+    ap.add_argument("--feat-dir", default=None, help="where to write cached features (default: --cache)")
     ap.add_argument("--index", default=str(INDEX_CSV))
     ap.add_argument("--train-set", default="train_bal")
     ap.add_argument("--test-set", default="test")
@@ -86,8 +88,8 @@ if __name__ == "__main__":
     tag = "_size" if a.with_size else ""
 
     print("features (cached after the first run)...")
-    mtr, Xtr = build_features(a.cache, a.train_set, a.index, a.with_size, a.n_jobs)
-    mte, Xte = build_features(a.cache, a.test_set, a.index, a.with_size, a.n_jobs)
+    mtr, Xtr = build_features(a.cache, a.train_set, a.index, a.with_size, a.n_jobs, a.feat_dir or a.cache)
+    mte, Xte = build_features(a.cache, a.test_set, a.index, a.with_size, a.n_jobs, a.feat_dir or a.cache)
     ktr, kte = mtr.keep.values, mte.keep.values
     Xtr, ytr = Xtr[ktr], mtr.y.values[ktr]
     Xte, yte, ev = Xte[kte], mte.y.values[kte], mte.event.values[kte]
