@@ -73,6 +73,15 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
    on, offsets are tuned on the OOF rows only (reweighted to the `hold` distribution), and the test set is used once
    at the end, with a paired image-level bootstrap against the level 2 predictions.
 
+**Level 4 (does more training or a bigger ensemble help? protocol A only)**
+
+10. **Plateau checks** (`scripts/train_full_v2.py`, the same script as step 9 with a `--tag` option so that parallel
+    experiments write to separate result folders, and `scripts/merge_full.py`). (a) The DINOv2-S finalist was retrained on
+    the full train split with twice the optimisation steps (10,202 instead of 5,101; tag `long`). (b) `merge_full.py`
+    evaluates every subset of the available members from their saved fold probabilities (CPU only): the best subset
+    and the choice between prior correction and OOF-tuned offsets are made on the OOF rows only, the test set is read
+    once, and a paired image-level bootstrap compares the result with the level 3 ensemble.
+
 ## Protocols (frozen before any experiment)
 
 - **Preparation:** drop `un-classified` buildings and buildings touching the image border; 128 px window centred on
@@ -123,7 +132,8 @@ Per-class F1 (no damage, minor, major, destroyed): frozen stacking 0.930, 0.397,
 Fine-tuning gained about 10 macro-F1 points over the frozen-feature stack (0.683 to 0.788); most of it comes from
 the fine-tuning itself. Choices tried afterwards on the balanced sample moved the score by well under one point
 each: input resolution (128 to 160 px), a second backbone family in the ensemble (+0.3 over DINOv2-S alone),
-per-class offsets (+0.5), and a larger search. Using all training buildings (level 3) added a further 1.7 points.
+per-class offsets (between -0.3 and +0.5 on test, depending on the model set), and a larger search. Using all training
+buildings (level 3) added a further 1.7 points; doubling the training steps afterwards added nothing (level 4).
 
 Out-of-fold macro-F1 over the 5 folds (class-balanced `train_bal`): DINOv2-S 0.757, ConvNeXt-T-FPN 0.748; single-fold
 scores range from 0.738 to 0.779, so differences below about 1.5 points between single runs are within noise.
@@ -142,6 +152,29 @@ The OOF macro-F1 of the level 2 ensemble was 0.737 on the same kind of reweighti
 (1,000 draws) gives a difference to the level 2 ensemble (0.788) of **+1.7 points, 95% CI [+0.5, +3.1]**. Most of the
 gain comes from the minor class (F1 0.598 to 0.657; recall 59% to 73%, with more no-damage buildings predicted as
 minor: 346 to 420); major and destroyed barely change. Results are in `results/full/`.
+
+### Level 4: longer training and a third ensemble member (protocol A, full train split)
+
+| Member (5-fold mean) | OOF, prior-corrected | Test, prior-corrected |
+|---|---|---|
+| DINOv2-S, level 3 (5,101 steps) | 0.758 | 0.802 |
+| ConvNeXt-T-FPN, level 3 | 0.758 | 0.796 |
+| DINOv2-S, twice the steps (10,202) | 0.754 | 0.798 |
+
+| Ensemble | OOF | Test |
+|---|---|---|
+| level 3 pair, prior-corrected | 0.764 | 0.803 |
+| level 3 pair + 2x-steps DINOv2-S, prior-corrected | 0.764 | 0.803 |
+| level 3 pair, prior + tuned offsets (level 3 result) | 0.775 | 0.806 |
+| level 3 pair + 2x-steps DINOv2-S, prior + tuned offsets (chosen on OOF) | 0.776 | 0.804 |
+
+Doubling the optimisation steps did not help: the training loss kept falling (to about 0.62) without any OOF gain
+(0.754 against 0.758), and on fold 0 the validation score rose by 0.9 points while the test score fell by 0.1. Adding the extra
+member changes the ensemble by less than 0.1 point on OOF and 0.2 on test; against the level 3 ensemble the paired
+bootstrap gives -0.2 points, 95% CI [-0.6, +0.2] (it covers test-set sampling only). Offsets tuned on the OOF rows raised
+the OOF score by about one point each time but changed the test score by between -0.3 and +0.3 points, so they are not a
+reliable gain. We therefore treat 0.80-0.81 as the plateau of this recipe and keep 0.806 (level 3) as the reported result.
+Results are in `results/long/`.
 
 ### Model search (fold 0, class-balanced validation, macro-F1)
 
@@ -200,7 +233,8 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 - Under protocol A, once the model is fine-tuned, the choice of backbone, input resolution and ensembling matters
   little (each moves the score by under one point), and fold-to-fold variation (about ±1.5 points) is larger than
   most of these differences. Using more and more representative training data was the only later change with a
-  difference clearly above that noise.
+  difference clearly above that noise; twice the training steps and a third ensemble member (level 4) changed nothing
+  measurable, so 0.806 is the plateau of this recipe.
 - The frozen-feature gain mostly does not carry over to an unseen hurricane. In protocol B all frozen models score
   between roughly 0.08 and 0.33 macro-F1, close to the 0.18 to 0.20 that a classifier predicting only the most frequent
   class of the held-out set would get (computed by hand from the class counts). We have not tested whether
@@ -218,13 +252,14 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 ## Limitations
 
 - Protocol A scores are probably optimistic (adjacent images of the same event may sit on both sides).
-- The level 2 and 3 numbers are protocol A only; fine-tuned models were not evaluated on an unseen hurricane, so they
-  should not be read as evidence of better cross-event generalization.
+- The level 2, 3 and 4 numbers are protocol A only; fine-tuned models were not evaluated on an unseen hurricane, so they
+  should not be read as evidence of better cross-event generalization. A protocol B evaluation of the fine-tuned model
+  (`scripts/protocol_b_ft.py`, same protocol as `baseline_loeo.py`) is planned; its results are not reported here.
 - The test split was used to monitor results during development (it never entered training, offset tuning or
   model selection, which use out-of-fold predictions only), but some design choices (resolution, backbone, the
   decision to retrain on the full split) were made while earlier test scores were visible. A final evaluation on the
   untouched `hold` split is planned.
-- Level 2 and 3 results come from one seed per fold model. The bootstrap interval of level 3 covers test-set sampling
+- Level 2 to 4 results come from one seed per fold model; the seed-to-seed variation was not measured. The bootstrap interval of level 3 covers test-set sampling
   only, not training randomness. Level 3 changed two things at once (all training data and square-root sampling), so
   their effects are not separated. Protocol B and stacking numbers from level 1 are also mostly single runs, and only
   the RF and XGBoost folds use 3 seeds.
@@ -243,13 +278,14 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 ```
 src/            config, index builder, splits (protocols + balancing), crop extraction, features
 notebooks/      exploration and experiments (one notebook per topic, name it by owner)
-scripts/        command-line scripts (crop caching, baselines, embeddings, fine-tuning, model search, full-train retraining)
+scripts/        command-line scripts (crop caching, baselines, embeddings, fine-tuning, model search, full-train retraining, ensemble merge, protocol B for the fine-tuned model)
 tests/          unit tests (pytest)
 docs/           experiments_log.md, decisions
 results/        JSON results and figures (baseline, stacking, retrieval gallery, confusion matrices)
   finetune/       fold-0 fine-tuning runs and the first two-model ensemble
   search/         model search: runs/ (one JSON per run), probs/ (OOF and test probabilities), final_results.json
   full/           level 3 (full train split): runs/, probs/, full_results.json, full_test_pred.npy
+  long/           level 4 (2x training steps, DINOv2-S): runs/, probs/, full_results.json
 reports/        figures and the final report
 data/           local only (git-ignored)
 ```
@@ -292,6 +328,15 @@ python scripts/autosearch.py --stage all --hours 8.5 --n1 24 \
 #    referenced by data/index.csv; resumable; ids are the configurations selected by step 6)
 python scripts/train_full.py --index data/index.csv --cache cache --search results/search \
     --ids c6dfc61b c5e44bee --out full --hours 7 --old-pred results/search/final_test_pred.npy
+
+# 8. level 4: same recipe with a separate result folder (--tag) and twice the steps (about 4.6 h)
+python scripts/train_full_v2.py --index data/index.csv --cache cache --search results/search \
+    --ids c6dfc61b --tag long --steps 10202 --out long --hours 5.5 --old-pred results/full/full_test_pred.npy
+
+# 9. ensemble of saved members, CPU only (members are tag:id; needs results/<tag>/probs and full_train_meta.csv)
+python scripts/merge_full.py --results results --members full:c6dfc61b full:c5e44bee long:c6dfc61b \
+    --train-meta results/full/full_train_meta.csv --test-meta cache/test/meta.csv \
+    --old-pred results/full/full_test_pred.npy
 ```
 
 The linear probe, XGBoost, stacking, retrieval and the embedding-based protocol B experiments currently run as
