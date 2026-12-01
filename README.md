@@ -43,7 +43,7 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
 5. **Specialized module:** content-based retrieval of similar damage examples on the embeddings
    (cosine similarity, precision@k and mAP, with a same-event vs other-event analysis).
 
-**Level 2 (end-to-end fine-tuning, protocol A only)**
+**Level 2 (end-to-end fine-tuning on the balanced sample, protocol A only)**
 
 6. **Siamese fine-tuning** (`scripts/finetune_siamese.py`): one shared backbone encodes the before and the after
    crop; the head sees `[f_before, f_after, f_after - f_before]`. Loss = cross-entropy (label smoothing 0.1) plus an
@@ -60,17 +60,31 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
    on the OOF predictions only (reweighted to the `hold` class distribution) and applied once to the test set.
    A logistic-regression stack was also tried; the plain mean was chosen on OOF (and was also better on test).
 
+**Level 3 (same models, full training split, protocol A only)**
+
+9. **Retraining on all training buildings** (`scripts/train_full.py`): `train_bal` keeps only about a third of the
+   training buildings (every class is capped at the smallest one), so most no-damage crops are never seen and the
+   validation folds have an artificial 25/25/25/25 class mix. Level 3 retrains the same two finalists of the search
+   (DINOv2 ViT-S `c6dfc61b`, ConvNeXt-T-FPN `c5e44bee`; same configurations and the same number of optimisation
+   steps, 5,101 at batch size 64) on the **full official train split**: 152,644 usable crops, cut from the raw xBD
+   images with the same 128 px window and the same black-crop filter. Each batch is drawn from the whole fold-training
+   pool with class weights proportional to count^-0.5 (square-root balancing). Folds are GroupKFold by image, so
+   validation uses the natural class mix. The prior correction uses the class mix the models were effectively trained
+   on, offsets are tuned on the OOF rows only (reweighted to the `hold` distribution), and the test set is used once
+   at the end, with a paired image-level bootstrap against the level 2 predictions.
+
 ## Protocols (frozen before any experiment)
 
 - **Preparation:** drop `un-classified` buildings and buildings touching the image border; 128 px window centred on
   the building, clamped inside the image; crops with black no-data areas (more than 5% of the pixels) are dropped.
 - **Protocol A:** official train/test/hold split. Probably optimistic: all events appear in every split.
-  Training uses a class-balanced sample (`train_bal`, 51,010 crops after filtering); the test set keeps its natural
-  distribution (77% no-damage, 14,863 crops).
+  Levels 1 and 2 train on a class-balanced sample (`train_bal`, 51,010 crops after filtering); level 3 trains on the
+  full train split (152,644 crops, natural mix with square-root balanced sampling). The test set is the same for all
+  levels and keeps its natural distribution (77% no-damage, 14,863 crops).
 - **Protocol B:** leave-one-hurricane-out among Matthew, Michael and Harvey. Training uses the crops of the other
   events from both `train_bal` and `test`; evaluation uses the held-out hurricane's `test`-split crops.
   Two variants: train on the other two hurricanes only, or on all other events. Class-balanced weights are used.
-  **Level 2 (fine-tuning) has not been evaluated under protocol B.**
+  **Levels 2 and 3 (fine-tuning) have not been evaluated under protocol B.**
 - **Never split by building:** crops of the same image stay on the same side (GroupKFold by image).
 - **Metrics:** macro-F1 (over the four classes), per-class F1, confusion matrix, per-event results,
   3 seeds where the model is random, error gallery.
@@ -92,25 +106,42 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
 | Fine-tuned siamese ConvNeXt-T, 160 px, 6 epochs (fold 0 model) | 0.769 (prior-corrected) |
 | Fine-tuned siamese DINOv2 ViT-S, 126 px, 6 epochs (fold 0 model) | 0.774 (prior-corrected) |
 | Fine-tuned DINOv2 ViT-S, 154 px, 8 epochs, 5-fold mean, tuned offsets | 0.786 |
-| **Fine-tuned DINOv2 ViT-S + ConvNeXt-T-FPN, 5-fold mean, tuned offsets** | **0.788** |
+| Fine-tuned DINOv2 ViT-S + ConvNeXt-T-FPN, 5-fold mean, tuned offsets (level 2, `train_bal`) | 0.788 |
+| **Same two models retrained on the full train split, sqrt sampling, 5-fold mean, tuned offsets (level 3)** | **0.806** |
 
-Stacking (frozen) per-class F1 (no damage, minor, major, destroyed): 0.930, 0.397, 0.620, 0.785.
-Final fine-tuned ensemble per-class F1: 0.955, 0.598, 0.741, 0.860. Confusion matrix (rows = true class):
+Per-class F1 (no damage, minor, major, destroyed): frozen stacking 0.930, 0.397, 0.620, 0.785; level 2 ensemble
+0.955, 0.598, 0.741, 0.860; **level 3 ensemble 0.960, 0.657, 0.741, 0.866**. Confusion matrix of the level 3 ensemble
+(rows = true class):
 
 | true \ predicted | no damage | minor | major | destroyed |
 |---|---|---|---|---|
-| no damage | 10985 | 346 | 57 | 26 |
-| minor | 419 | 790 | 102 | 17 |
-| major | 113 | 143 | 775 | 39 |
-| destroyed | 74 | 35 | 88 | 854 |
+| no damage | 10925 | 420 | 40 | 29 |
+| minor | 270 | 966 | 73 | 19 |
+| major | 98 | 183 | 740 | 49 |
+| destroyed | 58 | 42 | 75 | 876 |
 
 Fine-tuning gained about 10 macro-F1 points over the frozen-feature stack (0.683 to 0.788); most of it comes from
-the fine-tuning itself. Choices tried afterwards moved the score by well under one point each: input resolution
-(128 to 160 px), a second backbone family in the ensemble (+0.3 over DINOv2-S alone), per-class offsets (+0.5), and
-a larger search.
+the fine-tuning itself. Choices tried afterwards on the balanced sample moved the score by well under one point
+each: input resolution (128 to 160 px), a second backbone family in the ensemble (+0.3 over DINOv2-S alone),
+per-class offsets (+0.5), and a larger search. Using all training buildings (level 3) added a further 1.7 points.
 
 Out-of-fold macro-F1 over the 5 folds (class-balanced `train_bal`): DINOv2-S 0.757, ConvNeXt-T-FPN 0.748; single-fold
 scores range from 0.738 to 0.779, so differences below about 1.5 points between single runs are within noise.
+
+### Level 3: full train split against `train_bal` (protocol A, test set)
+
+| Candidate (mean of the 2 models, 5 folds) | OOF macro-F1 (natural mix, reweighted to `hold`) | Test macro-F1 |
+|---|---|---|
+| raw probabilities | 0.768 | 0.797 |
+| prior-corrected | 0.764 | 0.803 |
+| **prior + tuned offsets (chosen on OOF)** | **0.775** | **0.806** |
+
+Single models (OOF + prior correction / test + prior correction): DINOv2-S 0.758 / 0.802, ConvNeXt-T-FPN 0.758 / 0.796.
+The OOF macro-F1 of the level 2 ensemble was 0.737 on the same kind of reweighting, but over different rows
+(balanced sample), so only the test comparison is paired. On the test set, a paired bootstrap that resamples images
+(1,000 draws) gives a difference to the level 2 ensemble (0.788) of **+1.7 points, 95% CI [+0.5, +3.1]**. Most of the
+gain comes from the minor class (F1 0.598 to 0.657; recall 59% to 73%, with more no-damage buildings predicted as
+minor: 346 to 420); major and destroyed barely change. Results are in `results/full/`.
 
 ### Model search (fold 0, class-balanced validation, macro-F1)
 
@@ -163,11 +194,13 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 
 - Pretrained embeddings and stacking beat handcrafted features by a wide margin under the official split
   (0.683 against 0.479 macro-F1), and end-to-end fine-tuning of a siamese backbone adds about 10 more points
-  (0.788). The remaining weakness is the minor class (F1 0.60): about a third of minor buildings are predicted
-  as no damage.
-- Under protocol A the choice of backbone, input resolution and ensembling matters little once the model is fine-tuned
-  (each moves the score by under one point); fold-to-fold variation (about ±1.5 points) is larger than most of these
-  differences.
+  (0.788). Training the same two models on all training buildings with square-root class sampling adds 1.7 more
+  (0.806). The remaining weakness is the minor class (F1 0.66): about a fifth of minor buildings are still
+  predicted as no damage.
+- Under protocol A, once the model is fine-tuned, the choice of backbone, input resolution and ensembling matters
+  little (each moves the score by under one point), and fold-to-fold variation (about ±1.5 points) is larger than
+  most of these differences. Using more and more representative training data was the only later change with a
+  difference clearly above that noise.
 - The frozen-feature gain mostly does not carry over to an unseen hurricane. In protocol B all frozen models score
   between roughly 0.08 and 0.33 macro-F1, close to the 0.18 to 0.20 that a classifier predicting only the most frequent
   class of the held-out set would get (computed by hand from the class counts). We have not tested whether
@@ -185,17 +218,22 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 ## Limitations
 
 - Protocol A scores are probably optimistic (adjacent images of the same event may sit on both sides).
-- The level 2 numbers are protocol A only; fine-tuned models were not evaluated on an unseen hurricane, so they
+- The level 2 and 3 numbers are protocol A only; fine-tuned models were not evaluated on an unseen hurricane, so they
   should not be read as evidence of better cross-event generalization.
 - The test split was used to monitor results during development (it never entered training, offset tuning or
-  model selection, which use out-of-fold predictions only), but some design choices (resolution, backbone) were made
-  while its scores were visible. A final evaluation on the untouched `hold` split is planned.
-- Level 2 results come from one seed per configuration; protocol B and stacking numbers from level 1 are also mostly
-  single runs, and only the RF and XGBoost folds use 3 seeds.
+  model selection, which use out-of-fold predictions only), but some design choices (resolution, backbone, the
+  decision to retrain on the full split) were made while earlier test scores were visible. A final evaluation on the
+  untouched `hold` split is planned.
+- Level 2 and 3 results come from one seed per fold model. The bootstrap interval of level 3 covers test-set sampling
+  only, not training randomness. Level 3 changed two things at once (all training data and square-root sampling), so
+  their effects are not separated. Protocol B and stacking numbers from level 1 are also mostly single runs, and only
+  the RF and XGBoost folds use 3 seeds.
+- Test macro-F1 is consistently about three points higher than the OOF estimate (0.806 against 0.775 at level 3); the
+  gap is a property of the split, and the test number should be quoted with that in mind.
 - Hyperparameters of the level 1 stack meta-learner, XGBoost and the ResNet50 probe were not tuned. The level 2 search
   covered only part of its plan (16 of 24 screening configurations, 3 refined, 2 models in the final ensemble).
-- Model weights of the fine-tuned models were not saved (only predicted probabilities), so Grad-CAM or retrieval with
-  fine-tuned features requires retraining.
+- Model weights of the fine-tuned models are not stored in the repository (only predicted probabilities), so
+  Grad-CAM or retrieval with fine-tuned features requires retraining.
 - Satellite roofs only: no structural damage inside the buildings, so this does not replace field inspection.
 - About 2-3% of xBD labels are noisy, and minor versus major is genuinely ambiguous.
 - Building outlines are assumed given. The Kaggle copy is a third-party upload of the challenge subset.
@@ -205,12 +243,13 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 ```
 src/            config, index builder, splits (protocols + balancing), crop extraction, features
 notebooks/      exploration and experiments (one notebook per topic, name it by owner)
-scripts/        command-line scripts (crop caching, baselines, embeddings, fine-tuning, model search)
+scripts/        command-line scripts (crop caching, baselines, embeddings, fine-tuning, model search, full-train retraining)
 tests/          unit tests (pytest)
 docs/           experiments_log.md, decisions
 results/        JSON results and figures (baseline, stacking, retrieval gallery, confusion matrices)
   finetune/       fold-0 fine-tuning runs and the first two-model ensemble
   search/         model search: runs/ (one JSON per run), probs/ (OOF and test probabilities), final_results.json
+  full/           level 3 (full train split): runs/, probs/, full_results.json, full_test_pred.npy
 reports/        figures and the final report
 data/           local only (git-ignored)
 ```
@@ -248,6 +287,11 @@ python scripts/finetune_siamese.py --cache cache --out ft_dino \
 # 6. model search + 5-fold finalists + final ensemble (GPU, about 6 h with --hours 8.5; resumable)
 python scripts/autosearch.py --stage all --hours 8.5 --n1 24 \
     --cache tight=cache --views z96=tight:96 z64=tight:64 --out search
+
+# 7. level 3: retrain the two finalists on the full train split (GPU, about 5.5 h; needs the raw xBD images
+#    referenced by data/index.csv; resumable; ids are the configurations selected by step 6)
+python scripts/train_full.py --index data/index.csv --cache cache --search results/search \
+    --ids c6dfc61b c5e44bee --out full --hours 7 --old-pred results/search/final_test_pred.npy
 ```
 
 The linear probe, XGBoost, stacking, retrieval and the embedding-based protocol B experiments currently run as
