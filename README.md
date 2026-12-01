@@ -82,6 +82,13 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
     and the choice between prior correction and OOF-tuned offsets are made on the OOF rows only, the test set is read
     once, and a paired image-level bootstrap compares the result with the level 3 ensemble.
 
+**Level 5 (does fine-tuning transfer to an unseen hurricane? protocol B)**
+
+11. **Protocol B for the fine-tuned model** (`scripts/protocol_b_ft.py`, same protocol as `baseline_loeo.py`): the
+    configuration of the DINOv2-S finalist (`c6dfc61b`) is trained on each protocol B training set (3 held-out
+    hurricanes x 2 variants = 6 runs, 3,000 class-balanced steps each, one seed) and evaluated on the held-out
+    hurricane's `test` crops.
+
 ## Protocols (frozen before any experiment)
 
 - **Preparation:** drop `un-classified` buildings and buildings touching the image border; 128 px window centred on
@@ -93,7 +100,7 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
 - **Protocol B:** leave-one-hurricane-out among Matthew, Michael and Harvey. Training uses the crops of the other
   events from both `train_bal` and `test`; evaluation uses the held-out hurricane's `test`-split crops.
   Two variants: train on the other two hurricanes only, or on all other events. Class-balanced weights are used.
-  **Levels 2 and 3 (fine-tuning) have not been evaluated under protocol B.**
+  **Fine-tuning was evaluated under protocol B for the DINOv2-S finalist only (level 5, one seed); level 3 and the ConvNeXt-T-FPN were not.**
 - **Never split by building:** crops of the same image stay on the same side (GroupKFold by image).
 - **Metrics:** macro-F1 (over the four classes), per-class F1, confusion matrix, per-event results,
   3 seeds where the model is random, error gallery.
@@ -201,13 +208,22 @@ JSON files are in `results/search/runs/`, probabilities in `results/search/probs
 | 2 hurricanes | LinearSVC handcrafted | 0.237 | 0.251 | 0.184 | 0.224 |
 | 2 hurricanes | LR DINOv2 | 0.288 | 0.264 | 0.191 | 0.248 |
 | 2 hurricanes | XGBoost DINOv2 (3 seeds) | 0.334 | 0.243 | 0.187 | 0.255 |
+| 2 hurricanes | Fine-tuned siamese DINOv2-S (1 seed, 3,000 steps) | 0.392 | 0.271 | 0.226 | 0.297 |
 | all other events | RF handcrafted (3 seeds) | 0.186 | 0.301 | 0.223 | 0.237 |
 | all other events | LinearSVC handcrafted | 0.185 | 0.299 | 0.248 | 0.244 |
 | all other events | LR DINOv2 | 0.264 | 0.284 | 0.259 | 0.269 |
+| all other events | Fine-tuned siamese DINOv2-S (1 seed, 3,000 steps) | 0.300 | 0.387 | 0.236 | 0.308 |
 
 Controls with LR on DINOv2 (two hurricanes): per-event feature standardization gives 0.301 / 0.254 / 0.240
 (mean 0.265); an in-event oracle (train and test inside the same hurricane, GroupKFold by image) gives
 0.534 for Matthew, 0.357 for Michael and 0.504 for Harvey.
+
+Fine-tuned model (DINOv2-S, `results/protocol_b_ft/`): the macro-F1 of a classifier that always predicts the most frequent
+class of the held-out hurricane is 0.183 (Matthew), 0.199 (Michael) and 0.176 (Harvey). Per-class F1 (no damage, minor,
+major, destroyed) when training on the two other hurricanes: Matthew 0.117, 0.659, 0.093, 0.702; Michael 0.534, 0.288,
+0.128, 0.135; Harvey 0.654, 0.136, 0.003, 0.112. When training on all other events: Matthew 0.340, 0.221, 0.038, 0.602;
+Michael 0.733, 0.247, 0.253, 0.317; Harvey 0.709, 0.000, 0.009, 0.225. In the all-events Harvey run almost every building is
+predicted as no damage (631 of 651 major buildings), so the score is mostly the no-damage class.
 
 ### Retrieval (DINOv2 frozen, before + after + difference)
 
@@ -237,8 +253,11 @@ Across events, minor (0.127) and major (0.162) fall below chance.
   measurable, so 0.806 is the plateau of this recipe.
 - The frozen-feature gain mostly does not carry over to an unseen hurricane. In protocol B all frozen models score
   between roughly 0.08 and 0.33 macro-F1, close to the 0.18 to 0.20 that a classifier predicting only the most frequent
-  class of the held-out set would get (computed by hand from the class counts). We have not tested whether
-  fine-tuning changes this.
+  class of the held-out set would get (computed by hand from the class counts). Fine-tuning changes this only
+  slightly: the fine-tuned DINOv2-S scores 0.23 to 0.39 (mean 0.30 and 0.31 for the two variants), about 0.04 to 0.05
+  above the frozen LR probe on average. With one seed and scores that move by about 0.1 between variants of the same
+  hurricane (Matthew 0.392 to 0.300, Michael 0.271 to 0.387 when more events are added), this difference is not established.
+  The 0.806 of protocol A should therefore not be read as the expected score on a new disaster.
 - Minor and major damage do not transfer across events (F1 of about 0.01 to 0.15), and retrieval across events is
   below chance for these two classes.
 - Embeddings are dominated by scene and event appearance: retrieval mostly returns crops from the same disaster.
@@ -252,9 +271,11 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 ## Limitations
 
 - Protocol A scores are probably optimistic (adjacent images of the same event may sit on both sides).
-- The level 2, 3 and 4 numbers are protocol A only; fine-tuned models were not evaluated on an unseen hurricane, so they
-  should not be read as evidence of better cross-event generalization. A protocol B evaluation of the fine-tuned model
-  (`scripts/protocol_b_ft.py`, same protocol as `baseline_loeo.py`) is planned; its results are not reported here.
+- The level 2, 3 and 4 numbers are protocol A. The fine-tuned DINOv2-S was evaluated under protocol B (level 5) with one
+  seed and 3,000 steps per run, and reaches only 0.30 to 0.31 mean macro-F1, so the protocol A numbers are not evidence of
+  cross-event generalization. Level 3 and the ConvNeXt-T-FPN were not evaluated under protocol B.
+- The protocol B test sets are small (1,128, 1,547 and 2,128 crops, with as few as 47 crops in a class), so the
+  per-hurricane scores are noisy.
 - The test split was used to monitor results during development (it never entered training, offset tuning or
   model selection, which use out-of-fold predictions only), but some design choices (resolution, backbone, the
   decision to retrain on the full split) were made while earlier test scores were visible. A final evaluation on the
@@ -286,6 +307,7 @@ results/        JSON results and figures (baseline, stacking, retrieval gallery,
   search/         model search: runs/ (one JSON per run), probs/ (OOF and test probabilities), final_results.json
   full/           level 3 (full train split): runs/, probs/, full_results.json, full_test_pred.npy
   long/           level 4 (2x training steps, DINOv2-S): runs/, probs/, full_results.json
+  protocol_b_ft/  level 5 (protocol B, fine-tuned DINOv2-S): one result per held-out hurricane and variant
 reports/        figures and the final report
 data/           local only (git-ignored)
 ```
@@ -337,6 +359,10 @@ python scripts/train_full_v2.py --index data/index.csv --cache cache --search re
 python scripts/merge_full.py --results results --members full:c6dfc61b full:c5e44bee long:c6dfc61b \
     --train-meta results/full/full_train_meta.csv --test-meta cache/test/meta.csv \
     --old-pred results/full/full_test_pred.npy
+
+# 10. level 5: protocol B for the fine-tuned DINOv2-S finalist (GPU, about 1.5 h; resumable)
+python scripts/protocol_b_ft.py --cache cache --search results/search --id c6dfc61b \
+    --out pb --tag protocol_b_ft --steps 3000 --hours 3.0 --repo .
 ```
 
 The linear probe, XGBoost, stacking, retrieval and the embedding-based protocol B experiments currently run as
