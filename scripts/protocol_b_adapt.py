@@ -15,6 +15,8 @@ trained, then several adaptations are evaluated on top of it, all on the held-ou
   ft_n<N>     N labeled crops of the held-out hurricane (drawn from ITS train_bal crops, which protocol B never
               uses and which come from other images than the test crops), a short low-learning-rate fine-tuning on
               source + target crops. --draws different random draws per N; the mean and std are reported.
+              N = 0 is the control: the same extra steps on source crops only. Without it a gain cannot be told
+              apart from "200 more training steps at a low learning rate".
 
 Notes
   * The adaptation hyper-parameters (--ft-steps, --ft-lr-scale, --ft-mix) are fixed in advance. Do not tune them on
@@ -97,7 +99,8 @@ def finetune_target(model, cfg, P, Q, rows_src, y_src, rows_lab, y_lab, steps, l
     cnt = np.bincount(y_src, minlength=4).astype(float)
     w = cnt[y_src] ** -alpha
     w /= w.sum()
-    n_t = max(1, int(round(bs * mix)))
+    has_t = len(rows_lab) > 0  # no labeled crops = control: the same extra steps on source crops only
+    n_t = max(1, int(round(bs * mix))) if has_t else 0
     n_s = bs - n_t
     model.train()
     for step in range(steps):
@@ -105,7 +108,7 @@ def finetune_target(model, cfg, P, Q, rows_src, y_src, rows_lab, y_lab, steps, l
         for g, b0 in zip(opt.param_groups, base):
             g["lr"] = b0 * mult
         ps = rng.choice(len(rows_src), n_s, p=w)
-        pt = rng.integers(0, len(rows_lab), n_t)
+        pt = rng.integers(0, len(rows_lab), n_t) if has_t else np.zeros(0, dtype=np.int64)
         idx = torch.from_numpy(np.concatenate([rows_src[ps], rows_lab[pt]]))
         yy = torch.from_numpy(np.concatenate([y_src[ps], y_lab[pt]])).to(dev)
         a, b = prep(P[idx], Q[idx], cfg["size"], mean, std, dev, train=True)
@@ -164,7 +167,8 @@ def main():
     ap.add_argument("--floor", type=float, default=1e-3, help="minimum estimated class prior")
     ap.add_argument("--no-adabn", action="store_true")
     ap.add_argument("--no-ft", action="store_true", help="skip the few-label fine-tuning")
-    ap.add_argument("--n-labels", type=int, nargs="+", default=[50, 200, 800], help="labeled target crops")
+    ap.add_argument("--n-labels", type=int, nargs="+", default=[0, 50, 200, 800],
+                    help="labeled target crops; 0 = control (same extra steps, source crops only)")
     ap.add_argument("--draws", type=int, default=2, help="random draws of the labeled crops per N")
     ap.add_argument("--ft-steps", type=int, default=200)
     ap.add_argument("--ft-lr-scale", type=float, default=0.2)
@@ -173,6 +177,7 @@ def main():
     ap.add_argument("--repo", default=None)
     ap.add_argument("--remote", default="github.com/D3EX/xbd-damage-assessment.git")
     args = ap.parse_args()
+    os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")  # a missing GH_TOKEN must fail fast, not wait 5 min for a password
 
     t_start = time.time()
     deadline = t_start + args.hours * 3600 - 8 * 60
