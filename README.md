@@ -280,6 +280,56 @@ major, destroyed) when training on the two other hurricanes: Matthew 0.117, 0.65
 Michael 0.733, 0.247, 0.253, 0.317; Harvey 0.709, 0.000, 0.009, 0.225. In the all-events Harvey run almost every building is
 predicted as no damage (631 of 651 major buildings), so the score is mostly the no-damage class.
 
+### Level 6: adaptation to an unseen hurricane (protocol B, fine-tuned DINOv2-S)
+
+Same model, data and base training as level 5 (`scripts/protocol_b_adapt.py`, results in `results/protocol_b_adapt/`);
+one base seed, 3,000 steps. The base scores reproduce the level 5 table exactly. Three kinds of adaptation were tested
+on top of each base model, macro-F1 on the held-out hurricane:
+
+- `em`: label-free prior correction. The class prior of the held-out hurricane is estimated from the model's own
+  predictions (EM, Saerens et al. 2002) and the posteriors are reweighted. The setting (damp 1) was fixed before the runs;
+  damp 0.5 is a sensitivity check.
+- `adabn`: BatchNorm statistics recomputed on the unlabeled target crops. DINOv2-S has no BatchNorm layers, so this was
+  skipped. It is untested (it needs `--id c5e44bee`, the ConvNeXt-T-FPN).
+- `ft_n<N>`: 200 extra fine-tuning steps on N labeled crops of the held-out hurricane mixed with source crops (25% target
+  per batch; 2 random draws per N, mean shown). `ft_n0` is the control: the same 200 steps on source crops only.
+
+| Training data | Method | Matthew | Michael | Harvey | Mean |
+|---|---|---|---|---|---|
+| 2 hurricanes | base (level 5) | 0.392 | 0.271 | 0.226 | 0.297 |
+| 2 hurricanes | EM prior correction | 0.370 | 0.208 | 0.176 | 0.252 |
+| 2 hurricanes | control, 200 steps, no target labels | 0.387 | 0.280 | 0.238 | 0.302 |
+| 2 hurricanes | + 50 labeled crops | 0.461 | 0.256 | 0.326 | 0.348 |
+| 2 hurricanes | + 200 labeled crops | 0.459 | 0.278 | 0.381 | 0.372 |
+| 2 hurricanes | + 800 labeled crops | 0.463 | 0.282 | 0.410 | 0.385 |
+| all other events | base (level 5) | 0.300 | 0.387 | 0.236 | 0.308 |
+| all other events | EM prior correction | 0.244 | 0.199 | 0.176 | 0.206 |
+| all other events | control, 200 steps, no target labels | 0.299 | 0.378 | 0.234 | 0.304 |
+| all other events | + 50 labeled crops | 0.523 | 0.360 | 0.447 | 0.443 |
+| all other events | + 200 labeled crops | 0.519 | 0.347 | 0.473 | 0.446 |
+| all other events | + 800 labeled crops | 0.527 | 0.340 | 0.484 | 0.450 |
+
+- EM prior correction lowered the score in all six runs (mean 0.297 to 0.252 and 0.308 to 0.206; damp 0.5 gives 0.253
+  and 0.238). The estimated priors collapsed onto one or two classes: for Harvey it put 99.7% on no damage (true share
+  55%, with 31% major), and for Michael trained on all events 99.2% (true 66%). The mean L1 error of the estimated prior
+  is 0.69 and 0.96 (maximum 2). The method assumes the posteriors stay reliable on the new event and only the class mix
+  changes; here the model is confidently wrong, so the estimate reinforces its own bias. This is a negative result.
+- The control stays within 0.012 of the base score in all six runs, so the extra steps alone explain none of the gain.
+- With target labels, training on all other events, 50 labeled crops raise Matthew from 0.300 to 0.523 and Harvey from
+  0.236 to 0.447 (mean 0.308 to 0.443); 200 and 800 add little (mean 0.446 and 0.450). These values are close to the
+  in-event oracle of the frozen LR probe (0.534 and 0.504), which is a different and weaker model, so the comparison is
+  only indicative.
+- The gain is not uniform. Michael gets worse as labels are added when training on all events (0.378 control, then 0.360,
+  0.347 and 0.340) and stays flat with two-hurricane training. A possible cause, not tested: Michael's test set is 66%
+  no damage while the labeled pool is class-balanced, so fine-tuning may push predictions toward the damage classes.
+  With two-hurricane training, Matthew gains about 0.07 regardless of N, and only Harvey keeps improving with N
+  (0.238, 0.326, 0.381, 0.410).
+
+Caveats: the labeled crops come from the held-out hurricane's `train_bal` images (class-balanced, different images from
+the test crops), which is easier than labeling random buildings after a real disaster. There is one base seed, 2 draws
+per N, and small test sets (47 destroyed crops for Michael), so only the large effects (Matthew and Harvey with all-event
+training) should be trusted. The fine-tuning settings (200 steps, learning rate x0.2, 25% target share) were not tuned.
+
 ### Retrieval (DINOv2 frozen, before + after + difference)
 
 Queries come from `test` (1,000 per class), the database is `train_bal`; a neighbour is relevant when it has the
@@ -317,6 +367,10 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 - Minor and major damage do not transfer across events (F1 of about 0.01 to 0.15), and retrieval across events is
   below chance for these two classes.
 - Embeddings are dominated by scene and event appearance: retrieval mostly returns crops from the same disaster.
+- Label-free prior correction does not fix the unseen-hurricane score: it lowers macro-F1 in every run because the
+  estimated class mix collapses (level 6). A few labeled crops of the new event do help (mean 0.308 to 0.443 with 50
+  crops when training on all other events, against 0.304 for the no-label control), mainly for Matthew and Harvey; the
+  effect is absent or negative for Michael, and little is gained beyond 50 crops.
 - The loss under event shift differs by hurricane: training inside the same hurricane gives 0.534 (Matthew) and
   0.504 (Harvey) against 0.288 and 0.191 on an unseen event, so these classes are learnable but event-specific;
   Michael is hard even in-event (0.357).
@@ -329,7 +383,9 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 - Protocol A scores are probably optimistic (adjacent images of the same event may sit on both sides).
 - The level 2 to 3b numbers are protocol A. The fine-tuned DINOv2-S was evaluated under protocol B (level 5) with one
   seed and 3,000 steps per run, and reaches only 0.30 to 0.31 mean macro-F1, so the protocol A numbers are not evidence of
-  cross-event generalization. Levels 3 and 3b and the ConvNeXt-T-FPN were not evaluated under protocol B.
+  cross-event generalization. Levels 3 and 3b and the ConvNeXt-T-FPN were not evaluated under protocol B. The level 6 adaptation
+  results (one base seed, 2 label draws per N, class-balanced labeled pool, untuned fine-tuning settings) are not
+  established for Michael, and AdaBN has not been tested.
 - The protocol B test sets are small (1,128, 1,547 and 2,128 crops, with as few as 47 crops in a class), so the
   per-hurricane scores are noisy.
 - The test split was used to monitor results during development (it never entered training, offset tuning or
@@ -368,6 +424,8 @@ results/        JSON results and figures (baseline, stacking, retrieval gallery,
   long/           level 4 (2x training steps, DINOv2-S): runs/, probs/, full_results.json
   full_cb/        level 3b (centred window + outlined target): runs/, probs/, full_train_meta.csv, full_results.json
   protocol_b_ft/  level 5 (protocol B, fine-tuned DINOv2-S): one result per held-out hurricane and variant
+  protocol_b_prior_em/  level 6: EM prior correction of the saved level 5 probabilities (prior_em.json)
+  protocol_b_adapt/     level 6: EM, AdaBN and few-label fine-tuning: runs/, probs/, protocol_b_adapt.json
 reports/        figures and the final report
 data/           local only (git-ignored)
 ```
@@ -436,6 +494,14 @@ python scripts/merge_full.py --results results \
     --members full:c6dfc61b full:c5e44bee full_cb:c6dfc61b full_cb:c5e44bee \
     --train-meta results/full/full_train_meta.csv --member-meta full_cb=results/full_cb/full_train_meta.csv \
     --test-meta cache/test/meta.csv --old-pred results/full/full_test_pred.npy
+
+# 13. level 6: EM prior correction of the saved level 5 probabilities (CPU, seconds)
+python scripts/protocol_b_prior_em.py --probs results/protocol_b_ft/probs --out results/protocol_b_prior_em
+
+# 14. level 6: EM, AdaBN and few-label fine-tuning on top of fresh base models (GPU, about 20 min per variant and
+#     hurricane, about 2 h in total; resumable). For AdaBN use --id c5e44bee (the DINOv2-S has no BatchNorm layers).
+python scripts/protocol_b_adapt.py --cache cache --search results/search --id c6dfc61b \
+    --out pba --tag protocol_b_adapt --hours 4.0 --repo .
 ```
 
 The linear probe, XGBoost, stacking, retrieval and the embedding-based protocol B experiments currently run as
