@@ -89,18 +89,31 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
     hurricanes x 2 variants = 6 runs, 3,000 class-balanced steps each, one seed) and evaluated on the held-out
     hurricane's `test` crops.
 
+**Level 3b (target-centred crops, protocol A only)**
+
+12. **Crop placement and target marking** (`scripts/train_full_v3.py`, `scripts/crop_modes.py`). The cached crops use a
+    128 px window clamped inside the image, so about 21% of the buildings are more than 8 px off the window centre
+    (13% more than 32 px) and the model is never told which building carries the label. The OOF macro-F1 of the level 3
+    ensemble was lower for those buildings (0.750 for more than 32 px off, against 0.768 for centred ones). Level 3b
+    retrains the same two models with `--crop centre` (the window is always centred on the building; the part outside
+    the image is filled by replicating the edge pixels, never with black) and `--mark box` (a 1 px magenta outline of the
+    building's bounding box drawn on both crops). The test crops are rebuilt from the raw images with the same options
+    for the same buildings, so the comparison with level 3 is paired. `merge_full.py` then scores every subset of the
+    four level 3 / 3b models on OOF only, picks the best subset and offsets there, and reads the test set once.
+
 ## Protocols (frozen before any experiment)
 
 - **Preparation:** drop `un-classified` buildings and buildings touching the image border; 128 px window centred on
   the building, clamped inside the image; crops with black no-data areas (more than 5% of the pixels) are dropped.
 - **Protocol A:** official train/test/hold split. Probably optimistic: all events appear in every split.
   Levels 1 and 2 train on a class-balanced sample (`train_bal`, 51,010 crops after filtering); level 3 trains on the
-  full train split (152,644 crops, natural mix with square-root balanced sampling). The test set is the same for all
+  full train split (152,644 crops, natural mix with square-root balanced sampling); level 3b uses the same buildings with
+  the window centred on each building and its outline drawn (step 12). The test set is the same for all
   levels and keeps its natural distribution (77% no-damage, 14,863 crops).
 - **Protocol B:** leave-one-hurricane-out among Matthew, Michael and Harvey. Training uses the crops of the other
   events from both `train_bal` and `test`; evaluation uses the held-out hurricane's `test`-split crops.
   Two variants: train on the other two hurricanes only, or on all other events. Class-balanced weights are used.
-  **Fine-tuning was evaluated under protocol B for the DINOv2-S finalist only (level 5, one seed); level 3 and the ConvNeXt-T-FPN were not.**
+  **Fine-tuning was evaluated under protocol B for the DINOv2-S finalist only (level 5, one seed); levels 3, 3b and the ConvNeXt-T-FPN were not.**
 - **Never split by building:** crops of the same image stay on the same side (GroupKFold by image).
 - **Metrics:** macro-F1 (over the four classes), per-class F1, confusion matrix, per-event results,
   3 seeds where the model is random, error gallery.
@@ -123,10 +136,12 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
 | Fine-tuned siamese DINOv2 ViT-S, 126 px, 6 epochs (fold 0 model) | 0.774 (prior-corrected) |
 | Fine-tuned DINOv2 ViT-S, 154 px, 8 epochs, 5-fold mean, tuned offsets | 0.786 |
 | Fine-tuned DINOv2 ViT-S + ConvNeXt-T-FPN, 5-fold mean, tuned offsets (level 2, `train_bal`) | 0.788 |
-| **Same two models retrained on the full train split, sqrt sampling, 5-fold mean, tuned offsets (level 3)** | **0.806** |
+| Same two models retrained on the full train split, sqrt sampling, 5-fold mean, tuned offsets (level 3) | 0.806 |
+| Same two models with centred windows and the target outlined (level 3b), 5-fold mean, tuned offsets | 0.806 |
+| **Best subset on OOF of the four level 3 / 3b models (3 models), tuned offsets** | **0.810** |
 
 Per-class F1 (no damage, minor, major, destroyed): frozen stacking 0.930, 0.397, 0.620, 0.785; level 2 ensemble
-0.955, 0.598, 0.741, 0.860; **level 3 ensemble 0.960, 0.657, 0.741, 0.866**. Confusion matrix of the level 3 ensemble
+0.955, 0.598, 0.741, 0.860; level 3 ensemble 0.960, 0.657, 0.741, 0.866; **best level 3 / 3b ensemble 0.961, 0.667, 0.743, 0.867**. Confusion matrix of the level 3 ensemble
 (rows = true class):
 
 | true \ predicted | no damage | minor | major | destroyed |
@@ -140,7 +155,8 @@ Fine-tuning gained about 10 macro-F1 points over the frozen-feature stack (0.683
 the fine-tuning itself. Choices tried afterwards on the balanced sample moved the score by well under one point
 each: input resolution (128 to 160 px), a second backbone family in the ensemble (+0.3 over DINOv2-S alone),
 per-class offsets (between -0.3 and +0.5 on test, depending on the model set), and a larger search. Using all training
-buildings (level 3) added a further 1.7 points; doubling the training steps afterwards added nothing (level 4).
+buildings (level 3) added a further 1.7 points; doubling the training steps afterwards added nothing (level 4);
+centring and outlining the target (level 3b) added about 0.4 more in the best ensemble, which is not statistically established.
 
 Out-of-fold macro-F1 over the 5 folds (class-balanced `train_bal`): DINOv2-S 0.757, ConvNeXt-T-FPN 0.748; single-fold
 scores range from 0.738 to 0.779, so differences below about 1.5 points between single runs are within noise.
@@ -153,7 +169,7 @@ scores range from 0.738 to 0.779, so differences below about 1.5 points between 
 | prior-corrected | 0.764 | 0.803 |
 | **prior + tuned offsets (chosen on OOF)** | **0.775** | **0.806** |
 
-Single models (OOF + prior correction / test + prior correction): DINOv2-S 0.758 / 0.802, ConvNeXt-T-FPN 0.758 / 0.796.
+Single models (OOF + prior correction / test + prior correction): DINOv2-S 0.758 / 0.802, ConvNeXt-T-FPN 0.757 / 0.796.
 The OOF macro-F1 of the level 2 ensemble was 0.737 on the same kind of reweighting, but over different rows
 (balanced sample), so only the test comparison is paired. On the test set, a paired bootstrap that resamples images
 (1,000 draws) gives a difference to the level 2 ensemble (0.788) of **+1.7 points, 95% CI [+0.5, +3.1]**. Most of the
@@ -165,7 +181,7 @@ minor: 346 to 420); major and destroyed barely change. Results are in `results/f
 | Member (5-fold mean) | OOF, prior-corrected | Test, prior-corrected |
 |---|---|---|
 | DINOv2-S, level 3 (5,101 steps) | 0.758 | 0.802 |
-| ConvNeXt-T-FPN, level 3 | 0.758 | 0.796 |
+| ConvNeXt-T-FPN, level 3 | 0.757 | 0.796 |
 | DINOv2-S, twice the steps (10,202) | 0.754 | 0.798 |
 
 | Ensemble | OOF | Test |
@@ -180,8 +196,47 @@ Doubling the optimisation steps did not help: the training loss kept falling (to
 member changes the ensemble by less than 0.1 point on OOF and 0.2 on test; against the level 3 ensemble the paired
 bootstrap gives -0.2 points, 95% CI [-0.6, +0.2] (it covers test-set sampling only). Offsets tuned on the OOF rows raised
 the OOF score by about one point each time but changed the test score by between -0.3 and +0.3 points, so they are not a
-reliable gain. We therefore treat 0.80-0.81 as the plateau of this recipe and keep 0.806 (level 3) as the reported result.
+reliable gain. We therefore treat 0.80-0.81 as the plateau of this recipe; the only later change with a measurable effect is the level 3b crop change below.
 Results are in `results/long/`.
+
+### Level 3b: centred window and target outline (protocol A, full train split)
+
+| Member (5-fold mean, prior-corrected) | OOF, level 3 | OOF, level 3b | Test, level 3 | Test, level 3b |
+|---|---|---|---|---|
+| DINOv2-S | 0.758 | 0.765 | 0.802 | 0.800 |
+| ConvNeXt-T-FPN | 0.757 | 0.764 | 0.796 | 0.798 |
+| mean of the two, prior + tuned offsets | 0.775 | 0.782 | 0.806 | 0.806 |
+
+On the test set (14,863 crops, identical buildings) the two pair ensembles are indistinguishable: +0.05 points, 95% CI
+[-0.6, +0.7]. On the out-of-fold rows the level 3b models are better, and the gain sits where the change acts.
+Macro-F1 by distance between the building and the window centre (raw argmax, mean of the two models, 152,430
+buildings common to both runs; paired bootstrap over images):
+
+| Building position in its window | Buildings | Level 3 (clamped) | Level 3b (centred + outlined) | Difference (95% CI) |
+|---|---|---|---|---|
+| centred (up to 8 px off) | 119,964 | 0.768 | 0.771 | +0.3 [-0.1, +0.7] |
+| 8-32 px off | 13,002 | 0.764 | 0.773 | +0.9 [+0.1, +1.8] |
+| more than 32 px off | 19,464 | 0.750 | 0.778 | **+2.8 [+2.0, +3.7]** |
+| all | 152,430 | 0.765 | 0.772 | +0.7 [+0.3, +1.0] |
+
+The weakness of off-centre buildings is therefore removed (they are now not worse than centred ones), and the overall
+effect is small because only 13% of the buildings are far from the centre.
+
+The two crop styles make different mistakes, so mixing them helps a little. Subsets of the four members were scored on
+OOF only; the best is the ConvNeXt-T-FPN of level 3 with both level 3b models (OOF 0.773 with prior correction,
+0.784 with OOF-tuned offsets), which gives **0.810 on the test set** (per-class F1 0.961, 0.667, 0.743, 0.867). Against
+the level 3 ensemble (0.806) this is +0.4 points, 95% CI [-0.1, +0.9], P(better) 0.94, so it is a likely but unproven
+gain (the interval covers test-set sampling only). The ensemble of all four members, prior-corrected, gives 0.808 on
+test (OOF 0.7725), practically the same. Confusion matrix of the chosen ensemble (rows = true class):
+
+| true \ predicted | no damage | minor | major | destroyed |
+|---|---|---|---|---|
+| no damage | 10956 | 382 | 37 | 39 |
+| minor | 271 | 958 | 78 | 21 |
+| major | 101 | 171 | 740 | 58 |
+| destroyed | 58 | 33 | 66 | 894 |
+
+Results are in `results/full_cb/`.
 
 ### Model search (fold 0, class-balanced validation, macro-F1)
 
@@ -244,20 +299,21 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 - Pretrained embeddings and stacking beat handcrafted features by a wide margin under the official split
   (0.683 against 0.479 macro-F1), and end-to-end fine-tuning of a siamese backbone adds about 10 more points
   (0.788). Training the same two models on all training buildings with square-root class sampling adds 1.7 more
-  (0.806). The remaining weakness is the minor class (F1 0.66): about a fifth of minor buildings are still
-  predicted as no damage.
+  (0.806). Centring the window on the building and outlining it (level 3b) removes the weakness on off-centre
+  buildings, and the best ensemble of the level 3 and 3b models reaches 0.810. The remaining weakness is the minor
+  class (F1 0.67): about a fifth of minor buildings are still predicted as no damage.
 - Under protocol A, once the model is fine-tuned, the choice of backbone, input resolution and ensembling matters
   little (each moves the score by under one point), and fold-to-fold variation (about ±1.5 points) is larger than
   most of these differences. Using more and more representative training data was the only later change with a
   difference clearly above that noise; twice the training steps and a third ensemble member (level 4) changed nothing
-  measurable, so 0.806 is the plateau of this recipe.
+  measurable, so about 0.81 is the plateau of this recipe.
 - The frozen-feature gain mostly does not carry over to an unseen hurricane. In protocol B all frozen models score
   between roughly 0.08 and 0.33 macro-F1, close to the 0.18 to 0.20 that a classifier predicting only the most frequent
   class of the held-out set would get (computed by hand from the class counts). Fine-tuning changes this only
   slightly: the fine-tuned DINOv2-S scores 0.23 to 0.39 (mean 0.30 and 0.31 for the two variants), about 0.04 to 0.05
   above the frozen LR probe on average. With one seed and scores that move by about 0.1 between variants of the same
   hurricane (Matthew 0.392 to 0.300, Michael 0.271 to 0.387 when more events are added), this difference is not established.
-  The 0.806 of protocol A should therefore not be read as the expected score on a new disaster.
+  The 0.81 of protocol A should therefore not be read as the expected score on a new disaster.
 - Minor and major damage do not transfer across events (F1 of about 0.01 to 0.15), and retrieval across events is
   below chance for these two classes.
 - Embeddings are dominated by scene and event appearance: retrieval mostly returns crops from the same disaster.
@@ -271,20 +327,23 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 ## Limitations
 
 - Protocol A scores are probably optimistic (adjacent images of the same event may sit on both sides).
-- The level 2, 3 and 4 numbers are protocol A. The fine-tuned DINOv2-S was evaluated under protocol B (level 5) with one
+- The level 2 to 3b numbers are protocol A. The fine-tuned DINOv2-S was evaluated under protocol B (level 5) with one
   seed and 3,000 steps per run, and reaches only 0.30 to 0.31 mean macro-F1, so the protocol A numbers are not evidence of
-  cross-event generalization. Level 3 and the ConvNeXt-T-FPN were not evaluated under protocol B.
+  cross-event generalization. Levels 3 and 3b and the ConvNeXt-T-FPN were not evaluated under protocol B.
 - The protocol B test sets are small (1,128, 1,547 and 2,128 crops, with as few as 47 crops in a class), so the
   per-hurricane scores are noisy.
 - The test split was used to monitor results during development (it never entered training, offset tuning or
   model selection, which use out-of-fold predictions only), but some design choices (resolution, backbone, the
   decision to retrain on the full split) were made while earlier test scores were visible. A final evaluation on the
   untouched `hold` split is planned.
-- Level 2 to 4 results come from one seed per fold model; the seed-to-seed variation was not measured. The bootstrap interval of level 3 covers test-set sampling
+- Level 2 to 3b results come from one seed per fold model; the seed-to-seed variation was not measured. The bootstrap interval of level 3 covers test-set sampling
   only, not training randomness. Level 3 changed two things at once (all training data and square-root sampling), so
   their effects are not separated. Protocol B and stacking numbers from level 1 are also mostly single runs, and only
   the RF and XGBoost folds use 3 seeds.
-- Test macro-F1 is consistently about three points higher than the OOF estimate (0.806 against 0.775 at level 3); the
+- The final ensemble (3 of the 4 level 3 / 3b models) and its offsets were chosen on OOF among 15 subsets; its gain
+  over the level 3 ensemble (+0.4 points on test, 95% CI [-0.1, +0.9]) is not statistically established.
+- Test macro-F1 is consistently about three points higher than the OOF estimate (0.806 against 0.775 at level 3, 0.810
+  against 0.784 for the final ensemble); the
   gap is a property of the split, and the test number should be quoted with that in mind.
 - Hyperparameters of the level 1 stack meta-learner, XGBoost and the ResNet50 probe were not tuned. The level 2 search
   covered only part of its plan (16 of 24 screening configurations, 3 refined, 2 models in the final ensemble).
@@ -299,7 +358,7 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 ```
 src/            config, index builder, splits (protocols + balancing), crop extraction, features
 notebooks/      exploration and experiments (one notebook per topic, name it by owner)
-scripts/        command-line scripts (crop caching, baselines, embeddings, fine-tuning, model search, full-train retraining, ensemble merge, protocol B for the fine-tuned model)
+scripts/        command-line scripts (crop caching, baselines, embeddings, fine-tuning, model search, full-train retraining, crop variants, ensemble merge, protocol B for the fine-tuned model)
 tests/          unit tests (pytest)
 docs/           experiments_log.md, decisions
 results/        JSON results and figures (baseline, stacking, retrieval gallery, confusion matrices)
@@ -307,6 +366,7 @@ results/        JSON results and figures (baseline, stacking, retrieval gallery,
   search/         model search: runs/ (one JSON per run), probs/ (OOF and test probabilities), final_results.json
   full/           level 3 (full train split): runs/, probs/, full_results.json, full_test_pred.npy
   long/           level 4 (2x training steps, DINOv2-S): runs/, probs/, full_results.json
+  full_cb/        level 3b (centred window + outlined target): runs/, probs/, full_train_meta.csv, full_results.json
   protocol_b_ft/  level 5 (protocol B, fine-tuned DINOv2-S): one result per held-out hurricane and variant
 reports/        figures and the final report
 data/           local only (git-ignored)
@@ -363,6 +423,19 @@ python scripts/merge_full.py --results results --members full:c6dfc61b full:c5e4
 # 10. level 5: protocol B for the fine-tuned DINOv2-S finalist (GPU, about 1.5 h; resumable)
 python scripts/protocol_b_ft.py --cache cache --search results/search --id c6dfc61b \
     --out pb --tag protocol_b_ft --steps 3000 --hours 3.0 --repo .
+
+# 11. level 3b: centred window + outlined target, same two models (GPU, about 6 h; the test crops are rebuilt
+#     from the raw images with the same options)
+python scripts/train_full_v3.py --index data/index.csv --cache cache --search results/search \
+    --ids c6dfc61b c5e44bee --crop centre --mark box --tag full_cb --out full_cb --hours 11 \
+    --old-pred results/full/full_test_pred.npy
+
+# 12. final ensemble of the level 3 and 3b members, CPU only (members trained on slightly different row sets
+#     are aligned on the building ids with --member-meta)
+python scripts/merge_full.py --results results \
+    --members full:c6dfc61b full:c5e44bee full_cb:c6dfc61b full_cb:c5e44bee \
+    --train-meta results/full/full_train_meta.csv --member-meta full_cb=results/full_cb/full_train_meta.csv \
+    --test-meta cache/test/meta.csv --old-pred results/full/full_test_pred.npy
 ```
 
 The linear probe, XGBoost, stacking, retrieval and the embedding-based protocol B experiments currently run as
