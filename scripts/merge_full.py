@@ -79,6 +79,9 @@ def main():
     ap.add_argument("--results", default="results")
     ap.add_argument("--members", nargs="+", required=True)
     ap.add_argument("--train-meta", required=True, help="full_train_meta.csv written by train_full (row order = OOF order)")
+    ap.add_argument("--member-meta", nargs="*", default=[],
+                    help="tag=path of a different full_train_meta.csv for members of that tag (e.g. full_cb=results/full_cb/full_train_meta.csv); "
+                         "members are then aligned on the buildings (uid) present in all metas")
     ap.add_argument("--test-meta", required=True, help="<cache>/test/meta.csv")
     ap.add_argument("--old-pred", default=None, help="test predictions to compare against (paired bootstrap)")
     ap.add_argument("--alpha", type=float, default=0.5)
@@ -86,16 +89,31 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
 
-    tm = pd.read_csv(a.train_meta)
+    metas = {"*": pd.read_csv(a.train_meta)}
+    for spec in a.member_meta:
+        t, p = spec.split("=", 1)
+        metas[t] = pd.read_csv(p)
+    meta_of = lambda m: metas.get(m.split(":")[0], metas["*"])
+    common = set(meta_of(a.members[0]).uid)
+    for m in a.members[1:]:
+        common &= set(meta_of(m).uid)
+    tm = meta_of(a.members[0])
+    tm = tm[tm.uid.isin(common)].reset_index(drop=True)  # reference rows (order of the first member's meta)
     y = np.array([label_of(s) for s in tm.subtype])
     te = pd.read_csv(a.test_meta)
     keep = ~((te.black_pre > 0.05) | (te.black_post > 0.05)).values & (np.array([label_of(s) for s in te.subtype]) >= 0)
     yte = np.array([label_of(s) for s in te.subtype])[keep]
     gte = te.image.astype(str).values[keep]
     evte = te.event.astype(str).values[keep]
-    print(f"train rows {len(y)} | test rows {len(yte)} | members {a.members}")
+    print(f"reference train rows {len(y)} (buildings common to all members) | test rows {len(yte)} | members {a.members}")
 
-    M = [load_member(a.results, m, a.alpha, len(y), len(yte)) for m in a.members]
+    M = []
+    for m in a.members:
+        mm = meta_of(m)
+        o, t = load_member(a.results, m, a.alpha, len(mm), len(yte))
+        pos = pd.Index(mm.uid).get_indexer(tm.uid)
+        assert (pos >= 0).all()
+        M.append((o[pos], t))
     hold = HOLD / HOLD.sum()
     w = (hold / (np.bincount(y, minlength=4) / len(y)))[y]  # OOF rows -> hold class mix
     cnt = np.bincount(y, minlength=4).astype(float)
