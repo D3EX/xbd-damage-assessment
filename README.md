@@ -124,8 +124,11 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
       all of `hold`. `test` is read once.
     - *Prior correction:* the probabilities of minor, major and destroyed are multiplied by three factors (no damage fixed
       at 1) tuned on `hold` to maximise the building-level macro-F1, then applied once to `test`. No retraining is needed.
-    - *Evaluation:* (a) pixel level: localization F1 and an approximation of the xView2 score
-      (0.3 x localization F1 + 0.7 x harmonic mean of the four damage F1), not the official scorer; (b) building level:
+    - *Evaluation:* (a) pixel level: localization F1 (building against background, all pixels) and the xView2 score
+      0.3 x localization F1 + 0.7 x harmonic mean of the four damage F1. The damage F1 is computed as in the challenge
+      definition, only on pixels inside the ground-truth building footprints with background ignored; a building pixel
+      predicted as background counts as a miss. This is our own implementation, not the official scorer. A variant over
+      all pixels (background included) was used for checkpoint and threshold selection; (b) building level:
       for every ground-truth footprint not touching the image border, the predicted class probabilities are averaged inside
       the polygon and the arg-max over the four damage classes is taken. (b) is the same task as the crop classifier but
       with different buildings (see level 7 results).
@@ -369,7 +372,7 @@ training) should be trusted. The fine-tuning settings (200 steps, learning rate 
 
 Training took 107 minutes (30 epochs, one Kaggle GPU); the hold subset score rose until about epoch 25 and then
 plateaued (epoch 30: xView2-style 0.682, building macro-F1 0.755 on the 150 monitoring images). On all of `hold` with
-TTA the pixel score by threshold was 0.721 (0.3), 0.724 (0.4), 0.725 (0.5), 0.723 (0.6), so 0.5 was kept.
+TTA the all-pixel xView2-style score by threshold was 0.721 (0.3), 0.724 (0.4), 0.725 (0.5), 0.723 (0.6), so 0.5 was kept.
 
 | Test (933 images, 8-fold TTA) | Before correction | After prior correction |
 |---|---|---|
@@ -377,9 +380,19 @@ TTA the pixel score by threshold was 0.721 (0.3), 0.724 (0.4), 0.725 (0.5), 0.72
 | Building level: accuracy | 0.8986 | 0.9063 |
 | Building F1 per class (no damage, minor, major, destroyed) | 0.955, 0.651, 0.745, 0.820 | 0.959, 0.664, 0.750, 0.843 |
 | Pixel level: localization F1 | 0.862 | 0.862 |
-| Pixel level: damage F1 (harmonic mean of 4 classes) | 0.656 | 0.661 |
-| Pixel level: xView2-style score (approximate) | 0.718 | 0.721 |
-| Pixel F1 per class (background, no damage, minor, major, destroyed) | 0.991, 0.825, 0.482, 0.678, 0.747 | 0.991, 0.827, 0.488, 0.680, 0.755 |
+| All-pixel variant: damage F1 (harmonic mean of 4 classes) | 0.656 | 0.661 |
+| All-pixel variant: xView2-style score | 0.718 | 0.721 |
+| All-pixel variant: F1 per class (background, no damage, minor, major, destroyed) | 0.991, 0.825, 0.482, 0.678, 0.747 | 0.991, 0.827, 0.488, 0.680, 0.755 |
+| **Official-style (damage F1 on ground-truth building pixels only): F1 per class (no damage, minor, major, destroyed)** | not computed | 0.885, 0.534, 0.718, 0.812 |
+| **Official-style: damage F1 (harmonic mean) / localization F1 / score** | not computed | 0.711 / 0.862 / **0.756** |
+
+The official-style rows follow the xView2 definition (damage F1 only on ground-truth building pixels) and are the ones to
+use when comparing with published segmentation results; the all-pixel variant also charges every false building pixel in
+the background to the damage classes, so it is lower by construction. Per-class F1 is lower here than at building level
+(no damage 0.885 against 0.959) because building pixels predicted as background count as misses, so localization errors
+at boundaries and for small buildings reduce every class, and the localization F1 of 0.862 limits the damage scores.
+Published xView2 solutions score around 0.8 on this definition, but they train on many more images and use ensembles, and the
+test set differs (our own test split of the Kaggle copy), so the numbers show the order of magnitude, not a ranking.
 
 Confusion matrix before correction (rows = true class, building level):
 
@@ -451,8 +464,8 @@ Across events, minor (0.127) and major (0.162) fall below chance.
   difference clearly above that noise; twice the training steps and a third ensemble member (level 4) changed nothing
   measurable, so about 0.81 is the plateau of this recipe.
 - The classifier does not need the building outlines to be competitive: a siamese U-Net that segments the full images
-  reaches 0.804 building-level macro-F1 with ground-truth footprints (0.793 before a post-hoc prior correction) and 0.862
-  pixel localization F1 (level 7). The correction fixes the over-prediction of the damage classes that class weighting
+  reaches 0.804 building-level macro-F1 with ground-truth footprints (0.793 before a post-hoc prior correction), 0.862
+  pixel localization F1 and an xView2-style pixel score of 0.756 (level 7). The correction fixes the over-prediction of the damage classes that class weighting
   and focus sampling create (mostly destroyed); minor remains the weakest class (F1 0.664) for the same reason as in the
   crop classifier, visual ambiguity.
 - The frozen-feature gain mostly does not carry over to an unseen hurricane. In protocol B all frozen models score
@@ -508,8 +521,9 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 - About 2-3% of xBD labels are noisy, and minor versus major is genuinely ambiguous.
 - Level 7 (U-Net): one seed and the official split (probably optimistic, as for protocol A); not evaluated under
   protocol B. Its building-level number uses the ground-truth footprints, drops buildings touching the border and does
-  not apply the black-crop filter, so it is not paired with the classifier results. The pixel score is an approximation
-  of the xView2 score, not the official scorer. `hold` was used for the checkpoint, the threshold and the class factors;
+  not apply the black-crop filter, so it is not paired with the classifier results. The pixel score follows the xView2
+  definition but is our own implementation, computed on our test split of the Kaggle copy and not on the xView2 test set,
+  so it is not a leaderboard result. `hold` was used for the checkpoint, the threshold and the class factors;
   the gain of the prior correction (+1.1 macro-F1 points) has no confidence interval.
 - Building outlines are assumed given in levels 1 to 6 (and in the building-level evaluation of level 7). The Kaggle
   copy is a third-party upload of the challenge subset.
