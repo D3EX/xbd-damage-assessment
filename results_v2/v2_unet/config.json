@@ -1,0 +1,62 @@
+{
+ "args": {
+  "cache": "/tmp/cache",
+  "out": "/kaggle/working/runs/v2_unet",
+  "name": "v2_unet",
+  "protocol": "A",
+  "heldout": "hurricane-matthew",
+  "b_variant": "hurricanes",
+  "arch": "unet",
+  "backbone": "resnet34.a1_in1k",
+  "pretrained": 1,
+  "scales": 2,
+  "use_mask": 1,
+  "fusion": "xattn",
+  "fusion_layers": 1,
+  "drop_path": 0.1,
+  "ctx_size": 160,
+  "tight_size": 96,
+  "steps": 6000,
+  "bs": 64,
+  "lr_bb": 0.0002,
+  "lr_head": 0.001,
+  "llrd": 0.8,
+  "wd": 0.05,
+  "warmup": 0.05,
+  "ema": 0.999,
+  "smooth": 0.1,
+  "ord_weight": 0.5,
+  "sampler": "class_sqrt",
+  "photo": "mild",
+  "workers": 3,
+  "eval_every": 1000,
+  "tta": 8,
+  "hours": 0.0,
+  "predict_parts": [
+   "val",
+   "test"
+  ],
+  "seed": 42,
+  "resume": ""
+ },
+ "train_prior": [
+  0.40964465384660204,
+  0.20645987727729612,
+  0.18883922805378753,
+  0.1950562408219078
+ ],
+ "val_prior": [
+  0.7168418794250161,
+  0.0799399270542802,
+  0.13207466208968033,
+  0.07114353143102338
+ ],
+ "ratio": [
+  1.7499114725257685,
+  0.38719352209491503,
+  0.69940267946902,
+  0.3647334283242932
+ ],
+ "n_train": 83218,
+ "n_val": 23305
+}
