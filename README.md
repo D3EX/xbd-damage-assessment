@@ -4,8 +4,9 @@ Pattern Recognition module project, Master 2 I2A, UMBB (Faculty of Sciences, Com
 
 We compare satellite images of the same area taken before and after a disaster and classify each
 building's damage level (no damage, minor, major, destroyed) to help prioritize emergency response.
-Building outlines are taken as given; we classify a crop around each building from the before and after images.
-Localization (finding the buildings) is out of scope.
+In the main pipeline (levels 1 to 6) building outlines are taken as given and we classify a crop around each building
+from the before and after images. A separate segmentation module (level 7) removes this assumption: a siamese U-Net
+labels every pixel of the full before and after images.
 
 ## Team
 
@@ -19,7 +20,7 @@ Localization (finding the buildings) is out of scope.
 
 Roles to distribute: data and splits, classical baseline, representations (DINOv2/ResNet) and linear probing,
 ensembles (RF/OOB, XGBoost, stacking), fine-tuning and model search, evaluation and error analysis, retrieval module,
-demo, report. Everyone must understand the whole pipeline.
+segmentation module (U-Net), demo, report. Everyone must understand the whole pipeline.
 
 ## Dataset
 
@@ -101,6 +102,34 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
     for the same buildings, so the comparison with level 3 is paired. `merge_full.py` then scores every subset of the
     four level 3 / 3b models on OOF only, picks the best subset and offsets there, and reads the test set once.
 
+**Level 7 (semantic segmentation module, protocol A only)**
+
+13. **Siamese U-Net** (`scripts/unet_xbd_siamese.py`, notebook `notebooks/unet_xbd_siamese.ipynb`). The classifier of
+    levels 2 to 6 needs the building outlines; this module does not. It reads the full 1,024 px before and after images
+    and labels every pixel as background, no damage, minor, major or destroyed.
+    - *Architecture (37.2 M parameters):* a ResNet34 encoder (ImageNet weights) shared by the two dates and run on both
+      in one batch. At each of the five scales the two feature maps are fused as `[a, b, b - a, |b - a|]` (3x3 convolution
+      plus scSE attention). The decoder is a U-Net with scSE blocks and an extra full-resolution skip from the six raw
+      channels, so that small buildings keep their detail. Two heads: a 5-class damage head and a binary building head.
+    - *Loss:* class-weighted cross-entropy (weights proportional to pixel frequency^-0.5, background capped) plus Dice on
+      the four damage classes plus BCE and Dice on the building head. Pixels of `un-classified` buildings are ignored by
+      the damage loss and count as building in the localization target.
+    - *Training:* random 512 px crops; with probability 0.7 the crop is centred (with jitter) on a building drawn with
+      weight count^-0.75 of its class, so minor, major and destroyed are seen far more often than their pixel share
+      (0.12%, 0.32% and 0.02%). The same dihedral transform is applied to both dates and the mask, plus mild independent
+      brightness/contrast jitter. AdamW (1e-4 encoder, 1e-3 decoder), warm-up and cosine schedule, mixed precision,
+      gradient clipping, EMA weights (decay 0.999), 30 epochs of 400 steps at batch size 6, one seed (42).
+    - *Selection and inference:* the checkpoint is chosen on a fixed 150-image subset of `hold` (xView2-style pixel score),
+      inference uses 8-fold dihedral test-time augmentation, and the building probability threshold (0.5) is chosen on
+      all of `hold`. `test` is read once.
+    - *Prior correction:* the probabilities of minor, major and destroyed are multiplied by three factors (no damage fixed
+      at 1) tuned on `hold` to maximise the building-level macro-F1, then applied once to `test`. No retraining is needed.
+    - *Evaluation:* (a) pixel level: localization F1 and an approximation of the xView2 score
+      (0.3 x localization F1 + 0.7 x harmonic mean of the four damage F1), not the official scorer; (b) building level:
+      for every ground-truth footprint not touching the image border, the predicted class probabilities are averaged inside
+      the polygon and the arg-max over the four damage classes is taken. (b) is the same task as the crop classifier but
+      with different buildings (see level 7 results).
+
 ## Protocols (frozen before any experiment)
 
 - **Preparation:** drop `un-classified` buildings and buildings touching the image border; 128 px window centred on
@@ -114,6 +143,11 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
   events from both `train_bal` and `test`; evaluation uses the held-out hurricane's `test`-split crops.
   Two variants: train on the other two hurricanes only, or on all other events. Class-balanced weights are used.
   **Fine-tuning was evaluated under protocol B for the DINOv2-S finalist only (level 5, one seed); levels 3, 3b and the ConvNeXt-T-FPN were not.**
+- **Level 7 (U-Net):** same official train/hold/test split of the images (2,799 / 933 / 933 pairs), trained on `train`.
+  Unlike the classifier it does not use the crop preparation: no black-crop filter and no 128 px window; building-level
+  scores use every labeled building of the 933 test images that does not touch the image border (48,558 buildings,
+  76.6% no damage), not the 14,863 crops of the classifier test set. `hold` is used for the checkpoint, the threshold and
+  the class factors; `test` is read once.
 - **Never split by building:** crops of the same image stay on the same side (GroupKFold by image).
 - **Metrics:** macro-F1 (over the four classes), per-class F1, confusion matrix, per-event results,
   3 seeds where the model is random, error gallery.
@@ -139,6 +173,7 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
 | Same two models retrained on the full train split, sqrt sampling, 5-fold mean, tuned offsets (level 3) | 0.806 |
 | Same two models with centred windows and the target outlined (level 3b), 5-fold mean, tuned offsets | 0.806 |
 | **Best subset on OOF of the four level 3 / 3b models (3 models), tuned offsets** | **0.810** |
+| Siamese U-Net segmentation (level 7), building level with ground-truth footprints, prior-corrected; 48,558 test buildings, not the same set as the rows above | 0.804 (0.793 without correction) |
 
 Per-class F1 (no damage, minor, major, destroyed): frozen stacking 0.930, 0.397, 0.620, 0.785; level 2 ensemble
 0.955, 0.598, 0.741, 0.860; level 3 ensemble 0.960, 0.657, 0.741, 0.866; **best level 3 / 3b ensemble 0.961, 0.667, 0.743, 0.867**. Confusion matrix of the level 3 ensemble
@@ -330,6 +365,64 @@ the test crops), which is easier than labeling random buildings after a real dis
 per N, and small test sets (47 destroyed crops for Michael), so only the large effects (Matthew and Harvey with all-event
 training) should be trusted. The fine-tuning settings (200 steps, learning rate x0.2, 25% target share) were not tuned.
 
+### Level 7: siamese U-Net segmentation (protocol A, test set)
+
+Training took 107 minutes (30 epochs, one Kaggle GPU); the hold subset score rose until about epoch 25 and then
+plateaued (epoch 30: xView2-style 0.682, building macro-F1 0.755 on the 150 monitoring images). On all of `hold` with
+TTA the pixel score by threshold was 0.721 (0.3), 0.724 (0.4), 0.725 (0.5), 0.723 (0.6), so 0.5 was kept.
+
+| Test (933 images, 8-fold TTA) | Before correction | After prior correction |
+|---|---|---|
+| Building level (48,558 buildings): macro-F1 | 0.7927 | **0.8041** |
+| Building level: accuracy | 0.8986 | 0.9063 |
+| Building F1 per class (no damage, minor, major, destroyed) | 0.955, 0.651, 0.745, 0.820 | 0.959, 0.664, 0.750, 0.843 |
+| Pixel level: localization F1 | 0.862 | 0.862 |
+| Pixel level: damage F1 (harmonic mean of 4 classes) | 0.656 | 0.661 |
+| Pixel level: xView2-style score (approximate) | 0.718 | 0.721 |
+| Pixel F1 per class (background, no damage, minor, major, destroyed) | 0.991, 0.825, 0.482, 0.678, 0.747 | 0.991, 0.827, 0.488, 0.680, 0.755 |
+
+Confusion matrix before correction (rows = true class, building level):
+
+| true \ predicted | no damage | minor | major | destroyed |
+|---|---|---|---|---|
+| no damage | 34771 | 1825 | 168 | 429 |
+| minor | 549 | 3237 | 404 | 196 |
+| major | 204 | 417 | 2536 | 338 |
+| destroyed | 110 | 78 | 206 | 3090 |
+
+*What the correction does.* Before it, the three damage classes are over-predicted: precision is below recall for
+minor (0.583 against 0.738), major (0.765 against 0.726) and destroyed (0.762 against 0.887), while no damage has
+precision 0.976 and recall 0.935. Class weights and focus sampling make the training distribution much more balanced than
+the real one (77% no damage), so the probabilities are shifted towards the damaged classes. After the correction:
+no damage 0.971 / 0.947, minor 0.610 / 0.728, major 0.754 / 0.746, destroyed 0.830 / 0.857 (precision / recall). The gain
+is mostly on destroyed (precision +6.8 points, recall -3.0). Minor barely changes: 14% of the minor buildings are still
+predicted as no damage and 4% of the no-damage buildings as minor, so the weakness of this class is mainly visual
+ambiguity and label noise, not scarcity. The factors were tuned on `hold` only. Accuracy is equal or higher in all ten
+events, which supports a small but consistent gain; no bootstrap was run.
+
+| Event (test) | Buildings | Accuracy before | Accuracy after |
+|---|---|---|---|
+| guatemala-volcano | 27 | 0.889 | 0.926 |
+| hurricane-florence | 1,930 | 0.951 | 0.956 |
+| hurricane-harvey | 6,722 | 0.822 | 0.832 |
+| hurricane-matthew | 3,713 | 0.699 | 0.712 |
+| hurricane-michael | 4,924 | 0.671 | 0.703 |
+| mexico-earthquake | 10,112 | 0.989 | 0.989 |
+| midwest-flooding | 2,126 | 0.961 | 0.961 |
+| palu-tsunami | 11,642 | 0.962 | 0.966 |
+| santa-rosa-wildfire | 3,798 | 0.984 | 0.985 |
+| socal-fire | 3,564 | 0.946 | 0.955 |
+
+Accuracy is shown instead of macro-F1 per event because, in events dominated by one class (for example 98.9% accuracy in
+mexico-earthquake), the macro-F1 over four classes is driven by classes with a handful of buildings. The hurricanes
+with graded wind damage (Michael, Matthew, Harvey) are the hard ones, as for the crop classifier.
+
+*Comparison with the crop classifier.* The building-level macro-F1 (0.804, or 0.793 without the correction) is close to
+the 0.806 to 0.810 of levels 3 and 3b, and the network also finds the buildings (pixel localization F1 0.862). The two
+numbers are **not paired**: the U-Net is scored on all 48,558 non-border buildings of the test images using the
+ground-truth footprints (so the score measures damage recognition, not localization), while the classifier is scored on
+14,863 filtered crops. They should be read as comparable, not equal. Results are in `results/unet/`.
+
 ### Retrieval (DINOv2 frozen, before + after + difference)
 
 Queries come from `test` (1,000 per class), the database is `train_bal`; a neighbour is relevant when it has the
@@ -357,6 +450,11 @@ Across events, minor (0.127) and major (0.162) fall below chance.
   most of these differences. Using more and more representative training data was the only later change with a
   difference clearly above that noise; twice the training steps and a third ensemble member (level 4) changed nothing
   measurable, so about 0.81 is the plateau of this recipe.
+- The classifier does not need the building outlines to be competitive: a siamese U-Net that segments the full images
+  reaches 0.804 building-level macro-F1 with ground-truth footprints (0.793 before a post-hoc prior correction) and 0.862
+  pixel localization F1 (level 7). The correction fixes the over-prediction of the damage classes that class weighting
+  and focus sampling create (mostly destroyed); minor remains the weakest class (F1 0.664) for the same reason as in the
+  crop classifier, visual ambiguity.
 - The frozen-feature gain mostly does not carry over to an unseen hurricane. In protocol B all frozen models score
   between roughly 0.08 and 0.33 macro-F1, close to the 0.18 to 0.20 that a classifier predicting only the most frequent
   class of the held-out set would get (computed by hand from the class counts). Fine-tuning changes this only
@@ -404,17 +502,24 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 - Hyperparameters of the level 1 stack meta-learner, XGBoost and the ResNet50 probe were not tuned. The level 2 search
   covered only part of its plan (16 of 24 screening configurations, 3 refined, 2 models in the final ensemble).
 - Model weights of the fine-tuned models are not stored in the repository (only predicted probabilities), so
-  Grad-CAM or retrieval with fine-tuned features requires retraining.
+  Grad-CAM or retrieval with fine-tuned features requires retraining. The U-Net checkpoint (`best_ema.pt`, 149 MB) is
+  also kept out of git (over GitHub's 100 MB limit).
 - Satellite roofs only: no structural damage inside the buildings, so this does not replace field inspection.
 - About 2-3% of xBD labels are noisy, and minor versus major is genuinely ambiguous.
-- Building outlines are assumed given. The Kaggle copy is a third-party upload of the challenge subset.
+- Level 7 (U-Net): one seed and the official split (probably optimistic, as for protocol A); not evaluated under
+  protocol B. Its building-level number uses the ground-truth footprints, drops buildings touching the border and does
+  not apply the black-crop filter, so it is not paired with the classifier results. The pixel score is an approximation
+  of the xView2 score, not the official scorer. `hold` was used for the checkpoint, the threshold and the class factors;
+  the gain of the prior correction (+1.1 macro-F1 points) has no confidence interval.
+- Building outlines are assumed given in levels 1 to 6 (and in the building-level evaluation of level 7). The Kaggle
+  copy is a third-party upload of the challenge subset.
 
 ## Repository layout
 
 ```
 src/            config, index builder, splits (protocols + balancing), crop extraction, features
 notebooks/      exploration and experiments (one notebook per topic, name it by owner)
-scripts/        command-line scripts (crop caching, baselines, embeddings, fine-tuning, model search, full-train retraining, crop variants, ensemble merge, protocol B for the fine-tuned model)
+scripts/        command-line scripts (crop caching, baselines, embeddings, fine-tuning, model search, full-train retraining, crop variants, ensemble merge, protocol B for the fine-tuned model, siamese U-Net segmentation)
 tests/          unit tests (pytest)
 docs/           experiments_log.md, decisions
 results/        JSON results and figures (baseline, stacking, retrieval gallery, confusion matrices)
@@ -426,6 +531,7 @@ results/        JSON results and figures (baseline, stacking, retrieval gallery,
   protocol_b_ft/  level 5 (protocol B, fine-tuned DINOv2-S): one result per held-out hurricane and variant
   protocol_b_prior_em/  level 6: EM prior correction of the saved level 5 probabilities (prior_em.json)
   protocol_b_adapt/     level 6: EM, AdaBN and few-label fine-tuning: runs/, probs/, protocol_b_adapt.json
+  unet/           level 7 (segmentation): unet_results.json, calibration_results.json, train_log.json, curves.png, confusion matrices, qualitative_1.png
 reports/        figures and the final report
 data/           local only (git-ignored)
 ```
@@ -502,6 +608,11 @@ python scripts/protocol_b_prior_em.py --probs results/protocol_b_ft/probs --out 
 #     hurricane, about 2 h in total; resumable). For AdaBN use --id c5e44bee (the DINOv2-S has no BatchNorm layers).
 python scripts/protocol_b_adapt.py --cache cache --search results/search --id c6dfc61b \
     --out pba --tag protocol_b_adapt --hours 4.0 --repo .
+
+# 15. level 7: siamese U-Net segmentation, training + final evaluation + prior correction
+#     (GPU, about 107 min of training and 12 min per evaluation pass with TTA; needs the raw xBD images;
+#     --debug is a tiny smoke test, --skip-train reuses best_ema.pt and train_log.json from --out)
+python scripts/unet_xbd_siamese.py --root /kaggle/input --out unet
 ```
 
 The linear probe, XGBoost, stacking, retrieval and the embedding-based protocol B experiments currently run as
