@@ -436,6 +436,12 @@ numbers are **not paired**: the U-Net is scored on all 48,558 non-border buildin
 ground-truth footprints (so the score measures damage recognition, not localization), while the classifier is scored on
 14,863 filtered crops. They should be read as comparable, not equal. Results are in `results/unet/`.
 
+*Negative result: per-building voting.* Giving every connected predicted-building region the class with the highest
+mean probability (instead of a per-pixel arg-max) was tested on `hold` only, with the same predictions scored both ways:
+official-style score 0.7630 (arg-max) against 0.7634 (voting), minor F1 0.571 against 0.577, destroyed 0.801 against 0.790.
+The difference is within noise, so it was not kept and `test` was not read for it. The errors are therefore whole-building
+confusions and localization misses, not noisy pixels inside a building.
+
 ### Retrieval (DINOv2 frozen, before + after + difference)
 
 Queries come from `test` (1,000 per class), the database is `train_bal`; a neighbour is relevant when it has the
