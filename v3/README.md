@@ -12,3 +12,4 @@ Code : `v3/xbd_v3/`. Entraînement sur Kaggle (T4). Protocole A (split officiel)
 
 Nouveautés : angles de prise de vue en entrée (parallaxe), étiquettes douces ordonnées, phase finale ciblée sur les exemples difficiles.
 Reproduire : voir le notebook `xbd_v3_kaggle.ipynb` (code embarqué).
+Auteur : hadilmjbr, entraînement sur Kaggle (T4)
