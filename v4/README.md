@@ -1,4 +1,4 @@
-# v4 : ViT-Base + calibration + ensemble (hadilmjbr)
+# v4 : ViT-Base + calibration + ensemble 
 
 Protocole A (split officiel), macro-F1 sur les crops du split `test`. Le choix du modèle retenu est fait sur la validation.
 
