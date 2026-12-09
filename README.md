@@ -6,21 +6,20 @@ We compare satellite images of the same area taken before and after a disaster a
 building's damage level (no damage, minor, major, destroyed) to help prioritize emergency response.
 In the main pipeline (levels 1 to 6) building outlines are taken as given and we classify a crop around each building
 from the before and after images. A separate segmentation module (level 7) removes this assumption: a siamese U-Net
-labels every pixel of the full before and after images.
+labels every pixel of the full before and after images. A last level (8) adds a DINOv2-B model trained on the same
+folds and a fusion with the U-Net probabilities, under decision rules fixed before the test set was read.
 
 ## Team
 
 | Member | Main role |
 |---|---|
-| Mendas Imadeddine | _to assign_ |
-| Dahmani Fares | _to assign_ |
-| Idjeri Lina | _to assign_ |
-| Oulebsir Katia | _to assign_ |
-| Medjber Hadil | _to assign_ |
+| Mendas Imadeddine | Fine-tuning and model search (siamese fine-tuning, `autosearch.py`, levels 2 to 4 and 3b, DINOv2-B of level 8); protocol B for the fine-tuned model and adaptation (levels 5 and 6) |
+| Dahmani Fares | Segmentation module (siamese U-Net, level 7); ensembles and fusion (XGBoost, stacking, `merge_full.py`, level 8 fusion with the U-Net) |
+| Idjeri Lina | Data and splits (index, protocols A and B, crop caching); classical baseline (colour, LBP, HOG, LinearSVC, Random Forest) |
+| Oulebsir Katia | Frozen representations (DINOv2 / ResNet50) and linear probing; retrieval module |
+| Medjber Hadil | Evaluation and error analysis (confusion matrices, per-class and per-event results, figures); demo; final report |
 
-Roles to distribute: data and splits, classical baseline, representations (DINOv2/ResNet) and linear probing,
-ensembles (RF/OOB, XGBoost, stacking), fine-tuning and model search, evaluation and error analysis, retrieval module,
-segmentation module (U-Net), demo, report. Everyone must understand the whole pipeline.
+Everyone must understand the whole pipeline.
 
 ## Dataset
 
@@ -133,6 +132,37 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
       the polygon and the arg-max over the four damage classes is taken. (b) is the same task as the crop classifier but
       with different buildings (see level 7 results).
 
+**Level 8 (DINOv2-B, fusion and final analysis, protocol A only)**
+
+In the notebooks the level 3b pair (ConvNeXt-T-FPN `c5e44bee` + DINOv2-S `c6dfc61b`, centred + outlined crops) is called
+"v3" and is the reference of this level (test macro-F1 0.8063). Nothing of levels 3b and 7 is retrained.
+
+14. **DINOv2-B on the same folds** (`scripts/train_full_v3.py`, notebook `notebooks/notebook-fusion-final-vit-unet-modlex5.ipynb`).
+    The siamese DINOv2 ViT-B/14, 154 px, configuration `b36742b3` of the model search (best refined run of the search,
+    0.781 on fold 0) is trained with the level 3b recipe (`--crop centre --mark box`, alpha 0.5, seed 0, 5,101 steps per
+    fold, 5 folds). The script is deterministic (GroupKFold by image on the sorted buildings), so the folds are the same as
+    level 3b; the notebook asserts that every fold's `val_idx` is identical. About 78 min per fold on a Kaggle T4
+    (6.6 h in total). The weights of each fold are saved (`--save-weights`, added by the notebook as a patch on a working
+    copy of the script).
+15. **Fusion rule fixed before reading the test.** The reference predictions are rebuilt from the saved probabilities,
+    aligned by building `uid` (never by position), and the notebook checks that it finds exactly the level 3b predictions
+    and the 0.8063. The fusion is `(1 - a) * P_pair + a * P_ViT-B` (probabilities), then prior correction and per-class
+    offsets. `a` is chosen on the OOF only (grid 0 to 1 in steps of 0.1, prior correction only, OOF reweighted to the
+    `hold` distribution); the offsets of the pair and of the fusion are both re-tuned on the OOF with the same procedure,
+    so a tuned reference is not compared with an untuned fusion. **The fusion is adopted only if its OOF gain is at least
+    0.004**; otherwise the final result stays the reference. The test is read once, with a paired bootstrap that resamples
+    the 680 test images (1,000 draws).
+16. **U-Net added to the classifiers.** The 5 outputs of the U-Net (background included) are renormalised on the 4 damage
+    classes (`unet_test_probs.npz`, exported from the level 7 notebook) and averaged with the classifier probabilities with
+    weight **0.5, fixed in advance**. The classifier offsets are applied (variant A, declared as the main one in advance;
+    variant B, without offsets, is given for information). There is no clean set to tune this weight: the U-Net is trained on
+    the whole official train split (so every OOF building was seen) and the classifiers have no predictions on `hold`. The
+    fusion is scored on the buildings common to both test sets (the U-Net drops the buildings touching the image border).
+17. **Final analysis, no retraining** (notebook `notebooks/notebook-analyse-final.ipynb`). It rereads the saved probabilities,
+    redoes steps 15 and 16, and writes the figures (confusion matrices, per-class F1, fusion choice on OOF, confidence
+    intervals, fold stability, per-event results, error analysis and calibration, building damage maps, U-Net curves and
+    pixel segmentation), the CSV tables, `resultats.json`, and the exported weights.
+
 ## Protocols (frozen before any experiment)
 
 - **Preparation:** drop `un-classified` buildings and buildings touching the image border; 128 px window centred on
@@ -151,6 +181,9 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
   scores use every labeled building of the 933 test images that does not touch the image border (48,558 buildings,
   76.6% no damage), not the 14,863 crops of the classifier test set. `hold` is used for the checkpoint, the threshold and
   the class factors; `test` is read once.
+- **Level 8 (fusion):** same buildings, folds and test set as level 3b. The fusion weight and the offsets are chosen on OOF,
+  with a minimum OOF gain of 0.004 fixed in advance; the U-Net weight (0.5) is fixed in advance; the test is read once. The
+  U-Net fusion is scored on the 13,880 buildings common to the classifier test set (14,863) and the U-Net test set.
 - **Never split by building:** crops of the same image stay on the same side (GroupKFold by image).
 - **Metrics:** macro-F1 (over the four classes), per-class F1, confusion matrix, per-event results,
   3 seeds where the model is random, error gallery.
@@ -176,10 +209,14 @@ Cached crops (128 px, before and after) are shared as a private Kaggle dataset.
 | Same two models retrained on the full train split, sqrt sampling, 5-fold mean, tuned offsets (level 3) | 0.806 |
 | Same two models with centred windows and the target outlined (level 3b), 5-fold mean, tuned offsets | 0.806 |
 | **Best subset on OOF of the four level 3 / 3b models (3 models), tuned offsets** | **0.810** |
+| Level 8: DINOv2-B alone (centred + outlined, 5-fold mean, tuned offsets) | 0.809 |
+| Level 8: level 3b pair + DINOv2-B (a = 0.6, tuned offsets); **not adopted** by the OOF rule (gain +0.0037 < 0.004) | 0.813 |
+| Level 8: level 3b pair + U-Net (weight 0.5, offsets), 13,880 common buildings; the pair alone scores 0.806 on the same rows | 0.812 |
 | Siamese U-Net segmentation (level 7), building level with ground-truth footprints, prior-corrected; 48,558 test buildings, not the same set as the rows above | 0.804 (0.793 without correction) |
 
 Per-class F1 (no damage, minor, major, destroyed): frozen stacking 0.930, 0.397, 0.620, 0.785; level 2 ensemble
-0.955, 0.598, 0.741, 0.860; level 3 ensemble 0.960, 0.657, 0.741, 0.866; **best level 3 / 3b ensemble 0.961, 0.667, 0.743, 0.867**. Confusion matrix of the level 3 ensemble
+0.955, 0.598, 0.741, 0.860; level 3 ensemble 0.960, 0.657, 0.741, 0.866; **best level 3 / 3b ensemble 0.961, 0.667, 0.743, 0.867**; level 8 DINOv2-B alone 0.961, 0.665, 0.746, 0.865; level 8 pair +
+DINOv2-B 0.962, 0.671, 0.752, 0.869. Confusion matrix of the level 3 ensemble
 (rows = true class):
 
 | true \ predicted | no damage | minor | major | destroyed |
@@ -276,6 +313,67 @@ test (OOF 0.7725), practically the same. Confusion matrix of the chosen ensemble
 
 Results are in `results/full_cb/`.
 
+### Level 8: DINOv2-B and fusion (protocol A, full train split, centred + outlined crops)
+
+OOF is the 5-fold out-of-fold macro-F1 with tuned offsets, reweighted to the `hold` distribution (the criterion of choice);
+test is the control, read once.
+
+| Model | OOF | Test | Accuracy (test) | F1 per class (no damage, minor, major, destroyed) |
+|---|---|---|---|---|
+| Level 3b pair, reference (ConvNeXt-T-FPN + DINOv2-S) | 0.7822 | 0.8063 | 0.9095 | 0.961, 0.661, 0.741, 0.862 |
+| DINOv2-B alone | 0.7817 | 0.8092 | 0.9097 | 0.961, 0.665, 0.746, 0.865 |
+| Fusion pair + DINOv2-B, a = 0.6 | 0.7859 | 0.8134 | 0.9133 | 0.962, 0.671, 0.752, 0.869 |
+
+Choice of the fusion on the OOF only. Prior-corrected OOF macro-F1 as a function of the weight `a` of DINOv2-B: 0.7698 (a = 0,
+pair alone), 0.7732 (0.2), 0.7755 (0.4), **0.7765 (0.6)**, 0.7751 (0.8), 0.7735 (1, DINOv2-B alone). With the offsets re-tuned
+on both sides the OOF goes from 0.7822 to 0.7859, a gain of **+0.0037, below the 0.004 required: the fusion is rejected and the
+final model of this level stays the level 3b pair (test macro-F1 0.8063)**.
+
+Test comparison (paired bootstrap over the 680 images, 1,000 draws):
+
+| Difference of test macro-F1 | Mean | 95% CI | P(better) |
+|---|---|---|---|
+| DINOv2-B alone - pair | +0.3 points | [-0.4, +1.0] | 0.82 |
+| Fusion (a = 0.6) - pair | +0.7 points | [+0.2, +1.3] | 1.00 |
+
+On the test the fusion looks better than the pair, but the rule was fixed on the OOF and the OOF gain falls just under the
+threshold, so the fusion is reported as an observation and not adopted. The interval covers test-set sampling only. The
+OOF macro-F1 per fold (tuned offsets) shows how large the fold-to-fold variation is compared with these differences:
+
+| Fold | 0 | 1 | 2 | 3 | 4 | Mean | Std |
+|---|---|---|---|---|---|---|---|
+| Pair | 0.792 | 0.771 | 0.776 | 0.732 | 0.810 | 0.776 | 0.026 |
+| DINOv2-B | 0.800 | 0.772 | 0.771 | 0.732 | 0.807 | 0.776 | 0.027 |
+
+Confusion matrix of the reference pair on the test set (rows = true class), with its most frequent errors:
+
+| true \ predicted | no damage | minor | major | destroyed |
+|---|---|---|---|---|
+| no damage | 10909 | 410 | 48 | 47 |
+| minor | 253 | 954 | 100 | 21 |
+| major | 91 | 158 | 762 | 59 |
+| destroyed | 46 | 35 | 77 | 893 |
+
+No damage predicted as minor (410, 3.6% of the class), minor predicted as no damage (253, 19.1%), major predicted as minor
+(158, 14.8%), minor predicted as major (100, 7.5%), major predicted as no damage (91, 8.5%) and destroyed predicted as major
+(77, 7.3%) are the most frequent confusions. The expected calibration error is 0.025.
+
+**Adding the U-Net.** Test, buildings common to the classifiers and the U-Net: 13,880 of 14,863 (93.4%).
+
+| Predictor (13,880 buildings) | Macro-F1 |
+|---|---|
+| Level 3b pair | 0.8062 |
+| U-Net alone, plain arg-max | 0.7887 |
+| **Fusion, weight 0.5, with the pair's offsets (A, declared main)** | **0.8123** |
+| Fusion, weight 0.5, without offsets (B, information) | 0.8031 |
+
+Fusion A minus pair: **+0.65 points, 95% CI [-0.5, +2.0], P(better) 0.85**, so the gain is not established. Sensitivity to the
+weight, for information only and never used to choose: 0.25 gives 0.8144, 0.5 gives 0.8123, 0.75 gives 0.8002. The U-Net score
+here (0.7887) is plain arg-max on the common buildings, not the 0.793 / 0.804 of level 7, which are on all 48,558 buildings.
+
+Results are in `results/vit_cb/`, `results/final_fusion/` (`final_fusion.json`, `test_pred_step3.npy`) and
+`results/final_results/` (`resultats.json`, `figures/`, `tables/`).
+
 ### Model search (fold 0, class-balanced validation, macro-F1)
 
 16 of the 24 planned screening configurations ran in the time budget (3 epochs, half of the fold-0 training set);
@@ -290,7 +388,8 @@ the 3 best were refined for 8 epochs on the full fold-0 training set.
 The other screened configurations (ConvNeXt-T/S, EfficientNet-B3, ResNet50, ResNet50-FPN) scored between 0.735 and
 0.761. The three configurations promoted to refinement all used the full 128 px window; no centre-zoomed view reached
 the top of the screening ranking. Longer training helped the ViT (+1.7 points) but not the ConvNeXt-FPN, which
-overfits. DINOv2-B was not used in the final ensemble because its five folds did not fit in the time budget. Per-run
+overfits. DINOv2-B was not used in the level 2 to 3b ensembles because its five folds did not fit in the time budget of the search; it
+was trained on the five folds afterwards (level 8). Per-run
 JSON files are in `results/search/runs/`, probabilities in `results/search/probs/`.
 
 ### Protocol B (unseen hurricane), macro-F1
@@ -464,6 +563,11 @@ Across events, minor (0.127) and major (0.162) fall below chance.
   (0.806). Centring the window on the building and outlining it (level 3b) removes the weakness on off-centre
   buildings, and the best ensemble of the level 3 and 3b models reaches 0.810. The remaining weakness is the minor
   class (F1 0.67): about a fifth of minor buildings are still predicted as no damage.
+- Level 8: a third backbone (DINOv2-B) scores like the pair on its own (test 0.809 against 0.806, OOF 0.7817 against 0.7822) and
+  the fusion with the pair reaches 0.813 on the test, but its OOF gain (+0.0037) is just under the threshold fixed in advance
+  (0.004), so the pair (0.8063) stays the reference model of this level. Adding the U-Net (fixed weight 0.5) gives +0.65 points on
+  the common buildings with a confidence interval that contains 0. These small gains are within the fold-to-fold variation
+  (standard deviation about 0.026 across the five folds), and the 0.80-0.81 plateau of level 4 still stands.
 - Under protocol A, once the model is fine-tuned, the choice of backbone, input resolution and ensembling matters
   little (each moves the score by under one point), and fold-to-fold variation (about ±1.5 points) is larger than
   most of these differences. Using more and more representative training data was the only later change with a
@@ -516,13 +620,22 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 - The final ensemble (3 of the 4 level 3 / 3b models) and its offsets were chosen on OOF among 15 subsets; its gain
   over the level 3 ensemble (+0.4 points on test, 95% CI [-0.1, +0.9]) is not statistically established.
 - Test macro-F1 is consistently about three points higher than the OOF estimate (0.806 against 0.775 at level 3, 0.810
-  against 0.784 for the final ensemble); the
+  against 0.784 for the final ensemble, 0.809 against 0.782 for DINOv2-B); the
   gap is a property of the split, and the test number should be quoted with that in mind.
+- Level 8: DINOv2-B is one seed. The fusion threshold (0.004) was fixed in advance but is arbitrary, and the OOF gain
+  (+0.0037) is smaller than the fold-to-fold standard deviation (about 0.026). The fusion is better on the test (+0.7 points,
+  95% CI [+0.2, +1.3]) but not adopted, so the test number of the fusion (0.813) must not be quoted as the result of the
+  selection. The U-Net weight (0.5) could not be tuned on any clean set (see step 16); the U-Net fusion covers 93.4% of the
+  classifier test set, its interval contains 0, and its sensitivity table was not used for selection. The notebooks of level 8
+  read the test set again (once per notebook) on the same split as before.
 - Hyperparameters of the level 1 stack meta-learner, XGBoost and the ResNet50 probe were not tuned. The level 2 search
   covered only part of its plan (16 of 24 screening configurations, 3 refined, 2 models in the final ensemble).
-- Model weights of the fine-tuned models are not stored in the repository (only predicted probabilities), so
-  Grad-CAM or retrieval with fine-tuned features requires retraining. The U-Net checkpoint (`best_ema.pt`, 149 MB) is
-  also kept out of git (over GitHub's 100 MB limit).
+- Model weights are not stored in the repository. For levels 2 to 3b only the predicted probabilities were kept, so Grad-CAM or
+  retrieval with those fine-tuned features requires retraining. The level 8 notebooks export the five DINOv2-B fold weights
+  (`b36742b3_vit_cb_a50_f*.pth`, about 174 MB each, floating-point tensors saved in half precision) with
+  `vitb_postprocess.json` (class offsets, prior correction and hold prior needed to recover the DINOv2-B score), and the U-Net
+  (`unet_siamese_resnet34.pth`, 149 MB, weights and configuration), as Kaggle notebook outputs; they are kept out of git
+  (over GitHub's 100 MB limit).
 - Satellite roofs only: no structural damage inside the buildings, so this does not replace field inspection.
 - About 2-3% of xBD labels are noisy, and minor versus major is genuinely ambiguous.
 - Level 7 (U-Net): one seed and the official split (probably optimistic, as for protocol A); not evaluated under
@@ -538,7 +651,7 @@ Across events, minor (0.127) and major (0.162) fall below chance.
 
 ```
 src/            config, index builder, splits (protocols + balancing), crop extraction, features
-notebooks/      exploration and experiments (one notebook per topic, name it by owner)
+notebooks/      exploration and experiments (one notebook per topic, name it by owner); level 8: notebook-fusion-final-vit-unet-modlex5.ipynb, notebook-analyse-final.ipynb
 scripts/        command-line scripts (crop caching, baselines, embeddings, fine-tuning, model search, full-train retraining, crop variants, ensemble merge, protocol B for the fine-tuned model, siamese U-Net segmentation)
 tests/          unit tests (pytest)
 docs/           experiments_log.md, decisions
@@ -552,6 +665,9 @@ results/        JSON results and figures (baseline, stacking, retrieval gallery,
   protocol_b_prior_em/  level 6: EM prior correction of the saved level 5 probabilities (prior_em.json)
   protocol_b_adapt/     level 6: EM, AdaBN and few-label fine-tuning: runs/, probs/, protocol_b_adapt.json
   unet/           level 7 (segmentation): unet_results.json, calibration_results.json, train_log.json, curves.png, confusion matrices, qualitative_1.png
+  vit_cb/         level 8 (DINOv2-B, 5 folds): runs/, probs/ (weights/ stay out of git)
+  final_fusion/   level 8 (fusion of the pair, DINOv2-B and U-Net): final_fusion.json, test_pred_step3.npy
+  final_results/  level 8 (final analysis): resultats.json, tables/ (7 CSV files), figures/ (figures 1 to 13: data, progression, models, confusion matrices, per-class F1, fusion choice, confidence intervals, folds, events, errors, damage maps, U-Net)
 reports/        figures and the final report
 data/           local only (git-ignored)
 ```
@@ -633,7 +749,19 @@ python scripts/protocol_b_adapt.py --cache cache --search results/search --id c6
 #     (GPU, about 107 min of training and 12 min per evaluation pass with TTA; needs the raw xBD images;
 #     --debug is a tiny smoke test, --skip-train reuses best_ema.pt and train_log.json from --out)
 python scripts/unet_xbd_siamese.py --root /kaggle/input --out unet
+
+# 16. level 8: DINOv2-B on the same five folds as level 3b (GPU, about 6.6 h on a T4, 78 min per fold; needs the raw xBD
+#     images; the --save-weights option is added by the notebook as a patch on a working copy of train_full_v3.py)
+python scripts/train_full_v3.py --index data/index.csv --cache cache --search results/search --ids b36742b3 \
+    --crop centre --mark box --tag vit_cb --out vit_cb --folds 0 1 2 3 4 --hours 11 --save-weights
 ```
+
+Steps 15 and 16 of the Method (fusion rule, U-Net fusion) and the final analysis (step 17) run on CPU from the saved
+probabilities, in the notebooks `notebooks/notebook-fusion-final-vit-unet-modlex5.ipynb` (the U-Net part needs
+`unet_test_probs.npz`, exported by `unet_export_cell.py` pasted at the end of the U-Net notebook) and
+`notebooks/notebook-analyse-final.ipynb` (3 to 15 minutes, nothing is retrained). They are written for Kaggle and read the
+datasets `xbd-repo` (the scripts and `results/`), `xbd-crops-dataset`, `xbd-vit-cb` (to resume the DINOv2-B folds),
+`xbd-unet-probs` and the raw xBD images; they no longer need GitHub.
 
 The linear probe, XGBoost, stacking, retrieval and the embedding-based protocol B experiments currently run as
 Kaggle notebook cells on the files written by step 4. They still need to be exported to `scripts/`.
